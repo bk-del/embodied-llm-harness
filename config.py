@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True) 
 class Config: 
+    """Store project wide constraints"""
     workspace_width: float = 1.0
     workspace_height: float = 1.0 
     
