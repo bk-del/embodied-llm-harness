@@ -30,6 +30,14 @@ class Config:
     
     initial_stage: str = "search"
     initial_objective: str = "Find the object and place it in the green zone."
+    
+    search_grid_rows: int = 4
+    search_grid_cols: int = 4
+    recent_action_history_size: int = 5
+    memory_confidence_threshold: float = 0.7
+
+    
+    
              
 CONFIG = Config()
     

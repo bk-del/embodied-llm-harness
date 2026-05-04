@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from config import CONFIG
 from env.kinematics import distance, get_end_effector_angle
 from env.world import Point2D, World
+from env.memory import EpisodeMemory
 
 @dataclass(frozen=True) 
 class TransitionFeedback: 
@@ -18,7 +19,7 @@ class TransitionFeedback:
     
 def build_observation(
     world: World, 
-    memory: Mapping[str, object] | None = None, 
+    memory: EpisodeMemory | None = None, 
     transition_feedback: TRansitionFeedback | None = None
 ) -> dict[str, object]:
     """Build the structured agent facing observation for the current step"""
@@ -49,7 +50,7 @@ def build_observation(
             "sensor_radius": CONFIG.sensor_radius, 
             "local_detections": detections
         },
-        "memory": _build_memory_snapshot(memory),
+        "memory": memory.to_observation_dict() if memory is not None else _build_memory_snapshot(None),
         "constraints": {
             "max_move_delta": CONFIG.max_move_delta,
             "workspace_bounds": {
