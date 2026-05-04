@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import cos, sin 
+from math import cos, sin, hypot
 
 from config import CONFIG
 
@@ -31,7 +31,7 @@ def forward_kinematics(joint_angles: Sequence[float]) -> ForwardKinematicsResult
     joint1_y = base_y + l1 *sin(theta1) 
     
     joint2_x = joint1_x + l2 * cos(theta1 + theta2) 
-    joint2_y = joint1_y + ;2 * sin(theta1 + theta2) 
+    joint2_y = joint1_y + l2 * sin(theta1 + theta2) 
     
     ee_x = joint2_x + l3 * cos(theta1 + theta2 + theta3)
     ee_y = joint2_y + l3 * sin(theta1 + theta2 + theta3) 
@@ -49,20 +49,20 @@ def forward_kinematics(joint_angles: Sequence[float]) -> ForwardKinematicsResult
         end_effector_angle = ee_angle
     )
     
-    def get_end_effector_positions(joint_angles: Sequence[float]) -> Point2D:
-        """Return the end-effector position"""
-        return forward_kinematics(joint_angles).end_effector
+def get_end_effector_position(joint_angles: Sequence[float]) -> Point2D:
+    """Return the end-effector position"""
+    return forward_kinematics(joint_angles).end_effector
+
+def get_end_effector_angle(joint_angles: Sequence[float]) -> float: 
+    """REturn the end-effector orientation angle"""
+    return forward_kinematics(joint_angles).end_effector_angle
     
-    def get_end_effector_angle(joint_angles: Sequence[float]) -> float: 
-        """REturn the end-effector orientation angle"""
-        return forward_kinematics(joint_angles).end_effector_angle
-    
-    def distance(point_a: Point2D, point_b: Point2D) -> float: 
-        """Compute Euclidian distance between two 2D points"""
-        dx = point_a[0] - point_b[0]
-        dy = point_a[1] - point_b[1]
-        distance = (dx * dx + dy * dy) ** 0.5
-        return distance
+def distance(point_a: Point2D, point_b: Point2D) -> float: 
+    """Compute Euclidian distance between two 2D points"""
+    dx = point_a[0] - point_b[0]
+    dy = point_a[1] - point_b[1]
+    distance = hypot(dx, dy)
+    return distance
     
     
     

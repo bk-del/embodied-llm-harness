@@ -15,10 +15,21 @@ class Config:
     
     grasp_radius: float = 0.04
     drop_radius: float = 0.06
-    step_budget: int = 150
+    blue_zone_radius: float = 0.06
+    green_zone_radius: float = 0.06
+    orientation_tolerance_rad: float = 0.35
     
+    object_spawn_margin: float = 0.02
+    zone_spawn_margin: float = 0.08
+    entity_min_separation: float = 0.12
+    max_sampling_attempts: int = 1000
+    
+    step_budget: int = 150
     max_move_delta: float = 0.08
     scan_step: float = 10 
+    
+    initial_stage: str = "search"
+    initial_objective: str = "Find the object and place it in the green zone."
              
 CONFIG = Config()
     
