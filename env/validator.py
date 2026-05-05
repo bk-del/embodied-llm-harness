@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Callable, Final, Literal, Mapping
+
+from config import CONFIG
+from env.kinematics import distance
+from env.world import World
+
+StageName = Literal[
+    "search",
+    "approach_object",
+    "grasp",
+    "transport",
+    "release",
+    "success",
+    "failure",
+]
+
+ActionType = Literal["move", "scan", "open_gripper", "close_gripper", "hold"]
+ValidationDecision = Literal["accept", "clip", "reject"]
+
+_DIAGONAL_COMPONENT: Final[float] = math.sqrt(0.5)
+
+_ALLOWED_ACTIONS_BY_STAGE: Final[dict[StageName, frozenset[ActionType]]] = {
+    "search": frozenset({"move", "scan", "open_gripper", "hold"}),
+    "approach_object": frozenset({"move", "scan", "open_gripper", "hold"}),
+    "grasp": frozenset({"close_gripper", "hold"}),
+    "transport": frozenset({"move", "hold"}),
+    "release": frozenset({"open_gripper", "hold"}),
+    "success": frozenset({"hold"}),
+    "failure": frozenset({"hold"}),
+}
+
+_SCAN_DIRECTION_DELTAS: Final[dict[str, tuple[float, float]]] = {
+    "up": (0.0, 1.0),
+    "down": (0.0, -1.0),
+    "left": (-1.0, 0.0),
+    "right": (1.0, 0.0),
+    "up_left": (-_DIAGONAL_COMPONENT, _DIAGONAL_COMPONENT),
+    "up_right": (_DIAGONAL_COMPONENT, _DIAGONAL_COMPONENT),
+    "down_left": (-_DIAGONAL_COMPONENT, -_DIAGONAL_COMPONENT),
+    "down_right": (_DIAGONAL_COMPONENT, -_DIAGONAL_COMPONENT),
+}
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    """Validation outcome for requested action"""
+
+    requested_action: dict[str, object]
+    applied_action: dict[str, object] | None
+    decision: ValidationDecision
+    reason: str
+
+
+ValidatorFn = Callable[[World, Mapping[str, object], dict[str, object]], ValidationResult]
+
+
+def validate_action(world: World, action: Mapping[str, object]) -> ValidationResult:
+    """Validate an action without altering world"""
+    requested_action = dict(action)
+
+    action_type_value = action.get("type")
+    if not isinstance(action_type_value, str):
+        return _reject(requested_action, "Action must include a string 'type' field.")
+
+    if action_type_value not in _ACTION_VALIDATORS:
+        return _reject(requested_action, f"Unsupported action type: {action_type_value!r}")
+
+    action_type: ActionType = action_type_value
+    allowed_actions = _ALLOWED_ACTIONS_BY_STAGE.get(world.state.stage)
+    if allowed_actions is None:
+        raise ValueError(f"Unsupported stage: {world.state.stage!r}")
+
+    if action_type not in allowed_actions:
+        return _reject(
+            requested_action,
+            f"Action {action_type!r} is not allowed during stage {world.state.stage!r}.",
+        )
+
+    try:
+        validator = _ACTION_VALIDATORS[action_type]
+        return validator(world, action, requested_action)
+    except ValueError as exc:
+        return _reject(requested_action, str(exc))
+
+
+def _validate_move_action(
+    world: World,
+    action: Mapping[str, object],
+    requested_action: dict[str, object],
+) -> ValidationResult:
+    """Validate a Cartesian move request"""
+    dx_value = action.get("dx")
+    dy_value = action.get("dy")
+
+    if isinstance(dx_value, bool) or not isinstance(dx_value, int | float):
+        raise ValueError("Action field 'dx' must be numeric.")
+    if isinstance(dy_value, bool) or not isinstance(dy_value, int | float):
+        raise ValueError("Action field 'dy' must be numeric.")
+
+    dx = float(dx_value)
+    dy = float(dy_value)
+
+    clipped_dx = _clamp(dx, -CONFIG.max_move_delta, CONFIG.max_move_delta)
+    clipped_dy = _clamp(dy, -CONFIG.max_move_delta, CONFIG.max_move_delta)
+
+    current_x, current_y = world.get_end_effector_position()
+    unclamped_target_x = current_x + clipped_dx
+    unclamped_target_y = current_y + clipped_dy
+
+    target_x = _clamp(unclamped_target_x, 0.0, CONFIG.workspace_width)
+    target_y = _clamp(unclamped_target_y, 0.0, CONFIG.workspace_height)
+
+    target_position = (target_x, target_y)
+    if not world.is_point_reachable(target_position):
+        return _reject(requested_action, "Requested move target is not reachable.")
+
+    applied_dx = target_x - current_x
+    applied_dy = target_y - current_y
+    was_clipped = (
+        dx != clipped_dx
+        or dy != clipped_dy
+        or unclamped_target_x != target_x
+        or unclamped_target_y != target_y
+    )
+
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action={"type": "move", "dx": applied_dx, "dy": applied_dy},
+        decision="clip" if was_clipped else "accept",
+        reason="Move clipped to safe bounds." if was_clipped else "Move accepted.",
+    )
+
+
+def _validate_scan_action(
+    world: World,
+    action: Mapping[str, object],
+    requested_action: dict[str, object],
+) -> ValidationResult:
+    """Validate a high-level scan request."""
+    direction_value = action.get("direction")
+    if not isinstance(direction_value, str):
+        raise ValueError("Action field 'direction' must be a string.")
+
+    direction_delta = _SCAN_DIRECTION_DELTAS.get(direction_value)
+    if direction_delta is None:
+        return _reject(requested_action, f"Unsupported scan direction: {direction_value!r}")
+
+    move_result = _validate_move_action(
+        world,
+        {
+            "type": "move",
+            "dx": direction_delta[0] * CONFIG.scan_step,
+            "dy": direction_delta[1] * CONFIG.scan_step,
+        },
+        requested_action,
+    )
+
+    if move_result.applied_action is None:
+        return move_result
+
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action={
+            "type": "scan",
+            "direction": direction_value,
+            "dx": move_result.applied_action["dx"],
+            "dy": move_result.applied_action["dy"],
+        },
+        decision=move_result.decision,
+        reason="Scan clipped to safe bounds."
+        if move_result.decision == "clip"
+        else "Scan accepted.",
+    )
+
+
+def _validate_open_gripper_action(
+    world: World,
+    action: Mapping[str, object],
+    requested_action: dict[str, object],
+) -> ValidationResult:
+    """Validate an open-gripper request"""
+    del world, action
+
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action={"type": "open_gripper"},
+        decision="accept",
+        reason="Open gripper accepted.",
+    )
+
+
+def _validate_close_gripper_action(
+    world: World,
+    action: Mapping[str, object],
+    requested_action: dict[str, object],
+) -> ValidationResult:
+    """Validate a close-gripper request"""
+    del action
+
+    end_effector_position = world.get_end_effector_position()
+    if distance(end_effector_position, world.state.object_position) > CONFIG.grasp_radius:
+        return _reject(requested_action, "Close gripper requested outside grasp radius.")
+
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action={"type": "close_gripper"},
+        decision="accept",
+        reason="Close gripper accepted.",
+    )
+
+
+def _validate_hold_action(
+    world: World,
+    action: Mapping[str, object],
+    requested_action: dict[str, object],
+) -> ValidationResult:
+    """Validate a hold request"""
+    del world, action
+
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action={"type": "hold"},
+        decision="accept",
+        reason="Hold action accepted.",
+    )
+
+
+_ACTION_VALIDATORS: Final[dict[ActionType, ValidatorFn]] = {
+    "move": _validate_move_action,
+    "scan": _validate_scan_action,
+    "open_gripper": _validate_open_gripper_action,
+    "close_gripper": _validate_close_gripper_action,
+    "hold": _validate_hold_action,
+}
+
+
+def _reject(requested_action: dict[str, object], reason: str) -> ValidationResult:
+    """Build a reject result."""
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action=None,
+        decision="reject",
+        reason=reason,
+    )
+
+
+def _clamp(value: float, lower: float, upper: float) -> float:
+    """Clamp a value to a closed interval."""
+    return max(lower, min(value, upper))
