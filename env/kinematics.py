@@ -31,9 +31,10 @@ class InverseKinematicsResult:
 
 
 def forward_kinematics(joint_angles: Sequence[float]) -> ForwardKinematicsResult:
-    """Compute joint positions and end-effector pose for a 3-link arm."""
+    """Compute joint positions and gripper-center pose for a 3-link arm."""
     theta_1, theta_2, theta_3 = _require_three_angles(joint_angles)
     l1, l2, l3 = CONFIG.link_lengths
+    tool_offset = CONFIG.gripper_finger_length
 
     base_x = CONFIG.base_x
     base_y = CONFIG.base_y
@@ -47,14 +48,17 @@ def forward_kinematics(joint_angles: Sequence[float]) -> ForwardKinematicsResult
     joint2_x = joint1_x + l2 * cos(theta_12)
     joint2_y = joint1_y + l2 * sin(theta_12)
 
-    ee_x = joint2_x + l3 * cos(theta_123)
-    ee_y = joint2_y + l3 * sin(theta_123)
+    wrist_x = joint2_x + l3 * cos(theta_123)
+    wrist_y = joint2_y + l3 * sin(theta_123)
+
+    ee_x = wrist_x + tool_offset * cos(theta_123)
+    ee_y = wrist_y + tool_offset * sin(theta_123)
 
     joint_positions = (
         (base_x, base_y),
         (joint1_x, joint1_y),
         (joint2_x, joint2_y),
-        (ee_x, ee_y),
+        (wrist_x, wrist_y),
     )
 
     return ForwardKinematicsResult(
@@ -145,9 +149,11 @@ def distance(point_a: Point2D, point_b: Point2D) -> float:
 
 
 def _compute_jacobian(joint_angles: Sequence[float]) -> Jacobian2x3:
-    """Compute the 2x3 position Jacobian for the arm."""
+    """Compute the 2x3 gripper-center position Jacobian for the arm."""
     theta_1, theta_2, theta_3 = _require_three_angles(joint_angles)
     l1, l2, l3 = CONFIG.link_lengths
+    tool_offset = CONFIG.gripper_finger_length
+    distal_length = l3 + tool_offset
 
     theta_12 = theta_1 + theta_2
     theta_123 = theta_12 + theta_3
@@ -160,14 +166,14 @@ def _compute_jacobian(joint_angles: Sequence[float]) -> Jacobian2x3:
     cos_123 = cos(theta_123)
 
     row_x = (
-        -(l1 * sin_1 + l2 * sin_12 + l3 * sin_123),
-        -(l2 * sin_12 + l3 * sin_123),
-        -(l3 * sin_123),
+        -(l1 * sin_1 + l2 * sin_12 + distal_length * sin_123),
+        -(l2 * sin_12 + distal_length * sin_123),
+        -(distal_length * sin_123),
     )
     row_y = (
-        l1 * cos_1 + l2 * cos_12 + l3 * cos_123,
-        l2 * cos_12 + l3 * cos_123,
-        l3 * cos_123,
+        l1 * cos_1 + l2 * cos_12 + distal_length * cos_123,
+        l2 * cos_12 + distal_length * cos_123,
+        distal_length * cos_123,
     )
 
     return (row_x, row_y)

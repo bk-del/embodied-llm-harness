@@ -213,6 +213,9 @@ def _validate_close_gripper_action(
     """Validate a close-gripper request"""
     del action
 
+    if not world.robot.state.gripper_open:
+        return _reject(requested_action, "Close gripper requested while already closed.")
+
     end_effector_position = world.get_end_effector_position()
     if (
         distance(end_effector_position, world.state.object_position)

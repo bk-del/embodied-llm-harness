@@ -62,7 +62,7 @@ class World:
         """Check if point lies within arms max reach"""
 
         base = (CONFIG.base_x, CONFIG.base_y)
-        max_reach = sum(CONFIG.link_lengths)
+        max_reach = sum(CONFIG.link_lengths) + CONFIG.gripper_finger_length
         return distance(base, point) <= max_reach
 
     def is_point_reachable(self, point: Point2D) -> bool:

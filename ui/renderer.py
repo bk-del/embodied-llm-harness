@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import cos, sin
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -65,12 +66,15 @@ class WorldRenderer:
         fk_result = forward_kinematics(joint_angles)
         joint_positions = fk_result.joint_positions
         end_effector = fk_result.end_effector_position
+        end_effector_angle = fk_result.end_effector_angle
+        wrist_position = joint_positions[-1]
 
         xs = [p[0] for p in joint_positions]
         ys = [p[1] for p in joint_positions]
 
         self.ax.plot(xs, ys, marker="o", linewidth=3)
         self.ax.scatter([end_effector[0]], [end_effector[1]], s=80)
+        self._draw_gripper(wrist_position, end_effector_angle, world.robot.state.gripper_open)
 
         # Base highlight
         self.ax.scatter([CONFIG.base_x], [CONFIG.base_y], s=120)
@@ -167,6 +171,54 @@ class WorldRenderer:
         self.fig.canvas.draw()
         self.fig.canvas.flush_events()
         plt.pause(CONFIG.render_pause_seconds)
+
+    def _draw_gripper(
+        self,
+        wrist_position: tuple[float, float],
+        wrist_angle: float,
+        gripper_open: bool,
+    ) -> None:
+        """Draw a simple two-finger gripper aligned to the wrist orientation."""
+        assert self.ax is not None
+
+        forward = (cos(wrist_angle), sin(wrist_angle))
+        lateral = (-sin(wrist_angle), cos(wrist_angle))
+        half_width = (
+            CONFIG.gripper_open_width
+            if gripper_open
+            else CONFIG.gripper_closed_width
+        ) / 2.0
+
+        palm_center = wrist_position
+        finger_starts = [
+            (
+                palm_center[0] + lateral[0] * half_width,
+                palm_center[1] + lateral[1] * half_width,
+            ),
+            (
+                palm_center[0] - lateral[0] * half_width,
+                palm_center[1] - lateral[1] * half_width,
+            ),
+        ]
+
+        self.ax.plot(
+            [finger_starts[0][0], finger_starts[1][0]],
+            [finger_starts[0][1], finger_starts[1][1]],
+            linewidth=2.0,
+            color="black",
+        )
+
+        for finger_start in finger_starts:
+            finger_end = (
+                finger_start[0] + forward[0] * CONFIG.gripper_finger_length,
+                finger_start[1] + forward[1] * CONFIG.gripper_finger_length,
+            )
+            self.ax.plot(
+                [finger_start[0], finger_end[0]],
+                [finger_start[1], finger_end[1]],
+                linewidth=2.0,
+                color="black",
+            )
 
     def close(self) -> None:
         if self._initialized and self.fig is not None:

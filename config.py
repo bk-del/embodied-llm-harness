@@ -19,6 +19,9 @@ class Config:
     drop_radius: float = 0.06
     green_zone_radius: float = 0.06
     orientation_tolerance_rad: float = 0.35
+    gripper_finger_length: float = 0.045
+    gripper_open_width: float = 0.05
+    gripper_closed_width: float = 0.018
 
     object_spawn_margin: float = 0.02
     zone_spawn_margin: float = 0.08
