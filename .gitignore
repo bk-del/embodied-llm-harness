@@ -34,3 +34,6 @@ logs/*.txt
 Thumbs.db
 .vscode/
 .idea/
+
+# Project Files
+PROJECT_PLAN.md
