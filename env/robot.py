@@ -26,7 +26,7 @@ class Robot:
         return self.state.joint_angles.copy() 
     
     def set_joint_angles(self, joint_angles: list[float]) -> None: 
-        if len(joint_angles != 3): 
+        if len(joint_angles) !=3: 
             raise ValueError("Expected 3 joint angles")
         
         self.state.joint_angles = joint_angles.copy()
