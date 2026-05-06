@@ -10,49 +10,59 @@ from env.observation import TransitionFeedback, build_observation
 from env.stages import is_terminal_stage, update_stage
 from env.validator import validate_action
 from env.world import World
+from ui.renderer import WorldRenderer
 
 
-def run_manual() -> None:
-    """Run the manual control loop."""
-    world = World()
+def run_manual(seed: int | None = None) -> None:
+    """Run the manual control loop with live rendering."""
+    world = World(seed=seed)
     memory = EpisodeMemory()
     transition_feedback: TransitionFeedback | None = None
+    renderer = WorldRenderer()
 
+    # Initial memory/stage setup
     memory.mark_position_explored(world.get_end_effector_position())
     initial_observation = build_observation(world, memory, transition_feedback)
     memory.update_from_detections(_get_local_detections(initial_observation))
     update_stage(world, memory)
 
-    while True:
-        observation = build_observation(world, memory, transition_feedback)
-        _print_manual_state(observation)
+    renderer.render(world, memory)
 
-        current_stage = world.state.stage
-        if is_terminal_stage(current_stage):
-            print(f"Episode finished in stage: {current_stage}")
-            break
+    try:
+        while True:
+            observation = build_observation(world, memory, transition_feedback)
+            _print_manual_state(observation)
 
-        try:
-            action = _prompt_manual_action()
-        except KeyboardInterrupt:
-            print("\nManual run interrupted.")
-            break
-        except ValueError as exc:
-            print(f"Invalid command: {exc}")
-            continue
+            current_stage = world.state.stage
+            if is_terminal_stage(current_stage):
+                print(f"Final stage: {current_stage}")
+                break
 
-        if action is None:
-            print("Exiting manual mode.")
-            break
+            try:
+                action = _prompt_manual_action()
+            except ValueError as exc:
+                message = str(exc)
+                if message != "Help shown.":
+                    print(f"Invalid command: {message}")
+                continue
 
-        memory.record_action(action)
-        validation_result = validate_action(world, action)
-        transition_feedback = execute_action(world, validation_result)
+            if action is None:
+                print("Exiting manual mode.")
+                break
 
-        post_observation = build_observation(world, memory, transition_feedback)
-        memory.update_from_detections(_get_local_detections(post_observation))
-        memory.mark_position_explored(world.get_end_effector_position())
-        update_stage(world, memory)
+            memory.record_action(action)
+            validation_result = validate_action(world, action)
+            transition_feedback = execute_action(world, validation_result)
+
+            post_observation = build_observation(world, memory, transition_feedback)
+            memory.update_from_detections(_get_local_detections(post_observation))
+            memory.mark_position_explored(world.get_end_effector_position())
+            update_stage(world, memory)
+
+            renderer.render(world, memory)
+
+    finally:
+        renderer.close()
 
 
 def run_agent() -> None:
@@ -214,6 +224,12 @@ def parse_args() -> argparse.Namespace:
         default="manual",
         help="Which mode to run.",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Optional random seed for deterministic world placement.",
+    )
     return parser.parse_args()
 
 
@@ -230,7 +246,7 @@ def main() -> None:
     )
 
     if args.mode == "manual":
-        run_manual()
+        run_manual(seed=args.seed)
     elif args.mode == "agent":
         run_agent()
     else:
