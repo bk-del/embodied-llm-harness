@@ -123,6 +123,8 @@ def _validate_move_action(
     target_position = (target_x, target_y)
     if not world.is_point_reachable(target_position):
         return _reject(requested_action, "Requested move target is not reachable.")
+    if not world.is_point_in_bounds(target_position):
+        return _reject(requested_action, "Requested move target is outside arm reach.")
 
     applied_dx = target_x - current_x
     applied_dy = target_y - current_y

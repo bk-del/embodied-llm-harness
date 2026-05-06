@@ -46,7 +46,7 @@ def build_observation(
             "gripper_open": world.robot.state.gripper_open,
             "holding_object": world.robot.state.holding_object,
             "ik_quality": "not_computed_yet",
-            "nearsingularity": False,
+            "near_singularity": False,
         },
         "sensor": {
             "sensor_radius": CONFIG.sensor_radius,

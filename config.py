@@ -27,7 +27,7 @@ class Config:
 
     step_budget: int = 150
     max_move_delta: float = 0.08
-    scan_step: float = 10
+    scan_step: float = 0.08
     ik_max_iterations: int = 60
     ik_position_tolerance: float = 1e-3
     ik_damping: float = 0.05
