@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from config import CONFIG
 from env.kinematics import distance
@@ -25,7 +25,7 @@ def determine_next_stage(world: World, memory: EpisodeMemory) -> StageName:
     current_stage = world.state.stage
 
     if is_terminal_stage(current_stage):
-        return current_stage
+        return cast(StageName, current_stage)
     elif _is_failure(world):
         return "failure"
     elif _is_success(world):
@@ -35,23 +35,23 @@ def determine_next_stage(world: World, memory: EpisodeMemory) -> StageName:
     elif current_stage == "approach_object":
         if not _is_search_complete(memory):
             return "search"
-        if world.robot.holding_object:
+        if world.robot.state.holding_object:
             return "transport"
         return "grasp" if _is_ready_to_grasp(world) else "approach_object"
     elif current_stage == "grasp":
-        if world.robot.holding_object:
+        if world.robot.state.holding_object:
             return "transport"
         if not _is_object_confident(memory):
             return "search"
         return "grasp" if _is_ready_to_grasp(world) else "approach_object"
     elif current_stage == "transport":
-        if not world.robot.holding_object:
+        if not world.robot.state.holding_object:
             return _fallback_after_drop(memory)
         if not _is_green_zone_confident(memory):
             return "search"
         return "release" if _is_ready_to_release(world) else "transport"
     elif current_stage == "release":
-        if world.robot.holding_object:
+        if world.robot.state.holding_object:
             return "release" if _is_ready_to_release(world) else "transport"
         return "success" if _is_success(world) else _fallback_after_drop(memory)
     else:
@@ -72,16 +72,7 @@ def is_terminal_stage(stage: str) -> bool:
 
 def _is_search_complete(memory: EpisodeMemory) -> bool:
     """Return whether all required entities are confidently known."""
-    return (
-        _is_blue_zone_confident(memory)
-        and _is_green_zone_confident(memory)
-        and _is_object_confident(memory)
-    )
-
-
-def _is_blue_zone_confident(memory: EpisodeMemory) -> bool:
-    """Return whether the blue zone estimate is confident."""
-    return _is_confident_estimate(memory.state.known_blue_zone)
+    return _is_green_zone_confident(memory) and _is_object_confident(memory)
 
 
 def _is_green_zone_confident(memory: EpisodeMemory) -> bool:
@@ -104,13 +95,19 @@ def _is_confident_estimate(estimate: EntityEstimate | None) -> bool:
 def _is_ready_to_grasp(world: World) -> bool:
     """Return whether the end effector is within grasp range."""
     end_effector_position = world.get_end_effector_position()
-    return distance(end_effector_position, world.state.object_position) <= CONFIG.grasp_radius
+    return (
+        distance(end_effector_position, world.state.object_position)
+        <= CONFIG.grasp_radius
+    )
 
 
 def _is_ready_to_release(world: World) -> bool:
     """Return whether the end effector is within release range."""
     end_effector_position = world.get_end_effector_position()
-    return distance(end_effector_position, world.state.green_zone.center) <= CONFIG.drop_radius
+    return (
+        distance(end_effector_position, world.state.green_zone.center)
+        <= CONFIG.drop_radius
+    )
 
 
 def _is_success(world: World) -> bool:

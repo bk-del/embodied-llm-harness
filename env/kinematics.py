@@ -230,6 +230,3 @@ def _normalize_angle(angle: float) -> float:
 def _clamp(value: float, lower: float, upper: float) -> float:
     """Clamp a value to a closed interval."""
     return max(lower, min(value, upper))
-    
-    
-    

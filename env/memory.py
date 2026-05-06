@@ -5,7 +5,6 @@ from dataclasses import dataclass, field
 
 from config import CONFIG
 
-
 Point2D = tuple[float, float]
 
 
@@ -21,7 +20,6 @@ class EntityEstimate:
 class MemoryState:
     """Store mutable within-episode memory."""
 
-    known_blue_zone: EntityEstimate | None = None
     known_green_zone: EntityEstimate | None = None
     known_object: EntityEstimate | None = None
     explored_sectors: set[str] = field(default_factory=set)
@@ -40,7 +38,9 @@ class EpisodeMemory:
         """Clear all stored memory for a new episode."""
         self.state = self._build_initial_state()
 
-    def update_from_detections(self, detections: Sequence[Mapping[str, object]]) -> None:
+    def update_from_detections(
+        self, detections: Sequence[Mapping[str, object]]
+    ) -> None:
         """Update remembered entities using the latest local detections."""
         for detection in detections:
             entity_type = self._require_str(detection, "type")
@@ -49,12 +49,7 @@ class EpisodeMemory:
 
             estimate = EntityEstimate(position=position, confidence=confidence)
 
-            if entity_type == "blue_zone":
-                self.state.known_blue_zone = self._choose_better_estimate(
-                    self.state.known_blue_zone,
-                    estimate,
-                )
-            elif entity_type == "green_zone":
+            if entity_type == "green_zone":
                 self.state.known_green_zone = self._choose_better_estimate(
                     self.state.known_green_zone,
                     estimate,
@@ -94,7 +89,6 @@ class EpisodeMemory:
         search_hint = unexplored_sectors[0] if unexplored_sectors else None
 
         return {
-            "known_blue_zone": self._estimate_to_dict(self.state.known_blue_zone),
             "known_green_zone": self._estimate_to_dict(self.state.known_green_zone),
             "known_object": self._estimate_to_dict(self.state.known_object),
             "explored_sectors": sorted(self.state.explored_sectors),
@@ -124,7 +118,9 @@ class EpisodeMemory:
             return candidate
         return current
 
-    def _estimate_to_dict(self, estimate: EntityEstimate | None) -> dict[str, object] | None:
+    def _estimate_to_dict(
+        self, estimate: EntityEstimate | None
+    ) -> dict[str, object] | None:
         """Convert an entity estimate into a serializable dictionary."""
         if estimate is None:
             return None
@@ -184,5 +180,3 @@ class EpisodeMemory:
             raise ValueError(f"Expected '{key}' to contain numeric coordinates.")
 
         return (float(x), float(y))
-                
-        

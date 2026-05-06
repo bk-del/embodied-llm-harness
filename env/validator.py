@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Callable, Final, Literal, Mapping
+from typing import Final, Literal
 
 from config import CONFIG
 from env.kinematics import distance
@@ -55,7 +56,9 @@ class ValidationResult:
     reason: str
 
 
-ValidatorFn = Callable[[World, Mapping[str, object], dict[str, object]], ValidationResult]
+ValidatorFn = Callable[
+    [World, Mapping[str, object], dict[str, object]], ValidationResult
+]
 
 
 def validate_action(world: World, action: Mapping[str, object]) -> ValidationResult:
@@ -67,13 +70,16 @@ def validate_action(world: World, action: Mapping[str, object]) -> ValidationRes
         return _reject(requested_action, "Action must include a string 'type' field.")
 
     if action_type_value not in _ACTION_VALIDATORS:
-        return _reject(requested_action, f"Unsupported action type: {action_type_value!r}")
+        return _reject(
+            requested_action, f"Unsupported action type: {action_type_value!r}"
+        )
 
-    action_type: ActionType = action_type_value
-    allowed_actions = _ALLOWED_ACTIONS_BY_STAGE.get(world.state.stage)
-    if allowed_actions is None:
+    action_type = action_type_value
+    if world.state.stage not in _ALLOWED_ACTIONS_BY_STAGE:
         raise ValueError(f"Unsupported stage: {world.state.stage!r}")
 
+    stage = world.state.stage
+    allowed_actions = _ALLOWED_ACTIONS_BY_STAGE[stage]
     if action_type not in allowed_actions:
         return _reject(
             requested_action,
@@ -147,7 +153,9 @@ def _validate_scan_action(
 
     direction_delta = _SCAN_DIRECTION_DELTAS.get(direction_value)
     if direction_delta is None:
-        return _reject(requested_action, f"Unsupported scan direction: {direction_value!r}")
+        return _reject(
+            requested_action, f"Unsupported scan direction: {direction_value!r}"
+        )
 
     move_result = _validate_move_action(
         world,
@@ -171,9 +179,11 @@ def _validate_scan_action(
             "dy": move_result.applied_action["dy"],
         },
         decision=move_result.decision,
-        reason="Scan clipped to safe bounds."
-        if move_result.decision == "clip"
-        else "Scan accepted.",
+        reason=(
+            "Scan clipped to safe bounds."
+            if move_result.decision == "clip"
+            else "Scan accepted."
+        ),
     )
 
 
@@ -202,8 +212,13 @@ def _validate_close_gripper_action(
     del action
 
     end_effector_position = world.get_end_effector_position()
-    if distance(end_effector_position, world.state.object_position) > CONFIG.grasp_radius:
-        return _reject(requested_action, "Close gripper requested outside grasp radius.")
+    if (
+        distance(end_effector_position, world.state.object_position)
+        > CONFIG.grasp_radius
+    ):
+        return _reject(
+            requested_action, "Close gripper requested outside grasp radius."
+        )
 
     return ValidationResult(
         requested_action=requested_action,

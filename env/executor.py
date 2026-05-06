@@ -3,29 +3,32 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from config import CONFIG
-from env.kinematics import Point2D, solve_inverse_kinematics
+from env.kinematics import InverseKinematicsResult, Point2D, solve_inverse_kinematics
 from env.observation import TransitionFeedback
 from env.validator import ValidationResult
 from env.world import World
 
-def execute_action(world:World, validation_result: ValidationResult) -> TransitionFeedback: 
+
+def execute_action(
+    world: World, validation_result: ValidationResult
+) -> TransitionFeedback:
     """Apply validated action to the world and return transition feedback"""
-    if validation_result.decision == "reject": 
-        world.increment_step() 
-        return _build_feedback(validation_result) 
-    
+    if validation_result.decision == "reject":
+        world.increment_step()
+        return _build_feedback(validation_result)
+
     applied_action = validation_result.applied_action
-    if applied_action is None: 
+    if applied_action is None:
         world.increment_step()
         return _build_feedback(
             ValidationResult(
-                requested_action = validation_result.requested_action, 
-                applied_action = None, 
-                decision = "reject", 
-                reason = "Validated action has no executable"
+                requested_action=validation_result.requested_action,
+                applied_action=None,
+                decision="reject",
+                reason="Validated action has no executable",
             )
         )
-        
+
     action_type = applied_action.get("type")
     if action_type == "move" or action_type == "scan":
         feedback = _execute_move_like_action(world, validation_result, applied_action)
@@ -128,10 +131,14 @@ def _execute_close_gripper_action(
 def _solve_for_target(
     target_position: Point2D,
     initial_joint_angles: Sequence[float],
-):
+) -> InverseKinematicsResult:
     """Solve IK for a target with a small fallback seed set."""
+    initial_seed = tuple(float(angle) for angle in initial_joint_angles)
+    if len(initial_seed) != 3:
+        raise ValueError("Expected 3 initial joint angles.")
+
     seed_candidates: list[tuple[float, float, float]] = [
-        tuple(float(angle) for angle in initial_joint_angles),
+        initial_seed,
         CONFIG.start_joint_angles,
     ]
 
@@ -173,7 +180,3 @@ def _build_feedback(validation_result: ValidationResult) -> TransitionFeedback:
         validator_decision=validation_result.decision,
         validator_reason=validation_result.reason,
     )
-        
-    
-    
-    

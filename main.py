@@ -1,50 +1,240 @@
+from __future__ import annotations
+
 import argparse
+from typing import cast
 
 from config import CONFIG
+from env.executor import execute_action
+from env.memory import EpisodeMemory
+from env.observation import TransitionFeedback, build_observation
+from env.stages import is_terminal_stage, update_stage
+from env.validator import validate_action
+from env.world import World
 
-def run_manual() -> None: 
-    print("Starting manual mode...")
-    print("Manual control is not implemented yet.")
-    
-def run_agent() -> None: 
-    print("Starting agent mode...") 
-    print("LLM agent loop is not implemented yet.") 
-    
-def run_replay() -> None: 
-    print("Starting replay mode ...") 
-    print("Replay is not implemented yet.") 
 
-def parse_args() -> argparse.Namespace: 
-    parser = argparse.ArgumentParser(description="Embodied LLM Harness")
+def run_manual() -> None:
+    """Run the manual control loop."""
+    world = World()
+    memory = EpisodeMemory()
+    transition_feedback: TransitionFeedback | None = None
+
+    memory.mark_position_explored(world.get_end_effector_position())
+    initial_observation = build_observation(world, memory, transition_feedback)
+    memory.update_from_detections(_get_local_detections(initial_observation))
+    update_stage(world, memory)
+
+    while True:
+        observation = build_observation(world, memory, transition_feedback)
+        _print_manual_state(observation)
+
+        current_stage = world.state.stage
+        if is_terminal_stage(current_stage):
+            print(f"Episode finished in stage: {current_stage}")
+            break
+
+        try:
+            action = _prompt_manual_action()
+        except KeyboardInterrupt:
+            print("\nManual run interrupted.")
+            break
+        except ValueError as exc:
+            print(f"Invalid command: {exc}")
+            continue
+
+        if action is None:
+            print("Exiting manual mode.")
+            break
+
+        memory.record_action(action)
+        validation_result = validate_action(world, action)
+        transition_feedback = execute_action(world, validation_result)
+
+        post_observation = build_observation(world, memory, transition_feedback)
+        memory.update_from_detections(_get_local_detections(post_observation))
+        memory.mark_position_explored(world.get_end_effector_position())
+        update_stage(world, memory)
+
+
+def run_agent() -> None:
+    """Run the agent mode placeholder."""
+    print("Agent mode is not implemented yet.")
+
+
+def run_replay() -> None:
+    """Run the replay mode placeholder."""
+    print("Replay mode is not implemented yet.")
+
+
+def _prompt_manual_action() -> dict[str, object] | None:
+    """Read and parse one manual command."""
+    raw_command = input(
+        "Enter action "
+        "(move <dx> <dy> | scan <direction> | open | close | hold | help | quit): "
+    ).strip()
+
+    if not raw_command:
+        raise ValueError("Command cannot be empty.")
+
+    lowered = raw_command.lower()
+    if lowered in {"quit", "exit"}:
+        return None
+    if lowered == "help":
+        _print_manual_help()
+        raise ValueError("Help shown.")
+    if lowered == "hold":
+        return {"type": "hold"}
+    if lowered == "open":
+        return {"type": "open_gripper"}
+    if lowered == "close":
+        return {"type": "close_gripper"}
+
+    parts = raw_command.split()
+    command = parts[0].lower()
+
+    if command == "move":
+        if len(parts) != 3:
+            raise ValueError("Move command must be: move <dx> <dy>")
+        try:
+            dx = float(parts[1])
+            dy = float(parts[2])
+        except ValueError as exc:
+            raise ValueError("Move command requires numeric dx and dy.") from exc
+        return {"type": "move", "dx": dx, "dy": dy}
+
+    if command == "scan":
+        if len(parts) != 2:
+            raise ValueError("Scan command must be: scan <direction>")
+        return {"type": "scan", "direction": parts[1].lower()}
+
+    raise ValueError(f"Unknown command: {parts[0]!r}")
+
+
+def _print_manual_help() -> None:
+    """Print the manual command help."""
+    print("Commands:")
+    print("  move <dx> <dy>")
+    print("  scan <direction>")
+    print("  open")
+    print("  close")
+    print("  hold")
+    print("  quit")
+    print("Valid scan directions:")
+    print("  up, down, left, right, up_left, up_right, down_left, down_right")
+
+
+def _print_manual_state(observation: dict[str, object]) -> None:
+    """Print a compact summary of the current manual state."""
+    episode = _get_dict_section(observation, "episode")
+    arm = _get_dict_section(observation, "arm")
+    memory = _get_dict_section(observation, "memory")
+    feedback = _get_dict_section(observation, "transition_feedback")
+
+    step = episode["step"]
+    step_budget_remaining = episode["step_budget_remaining"]
+    stage = episode["stage"]
+
+    end_effector_position = cast(tuple[float, float], arm["end_effector_position"])
+    gripper_open = arm["gripper_open"]
+    holding_object = arm["holding_object"]
+
+    known_object = memory["known_object"]
+    known_green_zone = memory["known_green_zone"]
+    explored_sectors = cast(list[str], memory["explored_sectors"])
+
+    validator_decision = feedback["validator_decision"]
+    validator_reason = feedback["validator_reason"]
+
+    print()
+    print(f"Step: {step} | Remaining: {step_budget_remaining} | Stage: {stage}")
+    print(
+        "End effector: "
+        f"({end_effector_position[0]:.4f}, {end_effector_position[1]:.4f}) | "
+        f"Gripper open: {gripper_open} | Holding: {holding_object}"
+    )
+    print(
+        "Known entities | "
+        f"Object: {_format_entity_estimate(known_object)} | "
+        f"Green: {_format_entity_estimate(known_green_zone)}"
+    )
+    print(
+        f"Explored sectors: {', '.join(explored_sectors) if explored_sectors else 'none'}"
+    )
+    print(f"Last feedback: {validator_decision} | {validator_reason}")
+
+
+def _format_entity_estimate(entity: object) -> str:
+    """Format an entity estimate for terminal output."""
+    if entity is None:
+        return "unknown"
+
+    if not isinstance(entity, dict):
+        return "invalid"
+
+    position = entity.get("position")
+    confidence = entity.get("confidence")
+
+    if not isinstance(position, tuple | list) or len(position) != 2:
+        return "invalid"
+
+    if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+        return "invalid"
+
+    return f"({float(position[0]):.4f}, {float(position[1]):.4f}) @ {float(confidence):.2f}"
+
+
+def _get_local_detections(observation: dict[str, object]) -> list[dict[str, object]]:
+    """Return the local detections from an observation."""
+    sensor = _get_dict_section(observation, "sensor")
+    detections = sensor.get("local_detections")
+
+    if not isinstance(detections, list):
+        raise ValueError("Observation field 'sensor.local_detections' must be a list.")
+
+    for detection in detections:
+        if not isinstance(detection, dict):
+            raise ValueError("Each local detection must be a dictionary.")
+
+    return cast(list[dict[str, object]], detections)
+
+
+def _get_dict_section(observation: dict[str, object], key: str) -> dict[str, object]:
+    """Return a dictionary section from an observation."""
+    value = observation.get(key)
+    if not isinstance(value, dict):
+        raise ValueError(f"Observation field {key!r} must be a dictionary.")
+    return cast(dict[str, object], value)
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(description="Embodied LLM harness")
     parser.add_argument(
-        "--mode", 
-        choices=["manual", "agent", "replay"],
-        default="manual", 
-        help="Mode to run the harness in"
-    ) 
+        "--mode",
+        choices=("manual", "agent", "replay"),
+        default="manual",
+        help="Which mode to run.",
+    )
     return parser.parse_args()
 
 
+def main() -> None:
+    """Run the selected harness mode."""
+    args = parse_args()
 
-def main():
-    args = parse_args() 
-    
-    print("Embodied LLM Harness Configuration:") 
-    print(f"Mode: {args.mode}")
-    print(f"Workspace: {CONFIG.workspace_width} x {CONFIG.workspace_height}")
-    print(f"Robot Base: ({CONFIG.base_x}, {CONFIG.base_y})")
-    print(f"Link Lengths: {CONFIG.link_lengths}")
-    print(f"Start Joint Angles: {CONFIG.start_joint_angles}")
-    print(f"Sensor Radius: {CONFIG.sensor_radius}")
-    print(f"Step Budget: {CONFIG.step_budget}")
-    
-    if args.mode == "manual": 
-        run_manual() 
+    print("Starting embodied-llm-harness")
+    print(
+        "Workspace: "
+        f"{CONFIG.workspace_width:.2f} x {CONFIG.workspace_height:.2f} | "
+        f"Max move delta: {CONFIG.max_move_delta:.2f} | "
+        f"Step budget: {CONFIG.step_budget}"
+    )
+
+    if args.mode == "manual":
+        run_manual()
     elif args.mode == "agent":
         run_agent()
-    else: 
+    else:
         run_replay()
-    
 
 
 if __name__ == "__main__":
