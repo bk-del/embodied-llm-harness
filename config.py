@@ -9,7 +9,7 @@ class Config:
     base_x: float = 0.5
     base_y: float = 0.5 
     link_lengths: tuple[float, float, float] = (0.22, 0.18, 0.12) 
-    start_joint_angles: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    start_joint_angles: tuple[float, float, float] = (-0.8, 1.6, -0.8)
     
     sensor_radius: float = 0.18
     
@@ -27,6 +27,13 @@ class Config:
     step_budget: int = 150
     max_move_delta: float = 0.08
     scan_step: float = 10 
+    ik_max_iterations: int = 60 
+    ik_position_tolerance: float = 1e-3
+    ik_damping: float = 0.05
+    ik_step_scale: float = 0.7
+    ik_max_joint_delta: float = 0.35
+    ik_singularity_threshold: float = 1e-6
+    
     
     initial_stage: str = "search"
     initial_objective: str = "Find the object and place it in the green zone."
