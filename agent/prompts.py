@@ -21,13 +21,13 @@ def build_agent_prompt(observation: dict[str, object]) -> str:
 
         Stage guide:
         - search: find the object. If you see green first, remember it but keep searching
-          for the object.
+          for the object. 
+          Use frontier directions and recent trajectory to increase sensed coverage.
+          If green is known, move toward memory.known_green_zone.position.
         - approach_object: move toward memory.known_object.position with the gripper open.
         - grasp: close the gripper.
         - transport: if green is unknown, scan/search while holding the object.
-          Try to leave the current explored sector and enter a new sector.
-          Leverage your trajectory to understand your past decisions and what might get you into a
-          new sector to explore a new area 
+          Use frontier directions and recent trajectory to increase sensed coverage.
           If green is known, move toward memory.known_green_zone.position.
         - release: open the gripper.
         - success or failure: hold.
@@ -45,9 +45,11 @@ def build_agent_prompt(observation: dict[str, object]) -> str:
         - Keep move dx and dy within constraints.max_move_delta.
         - Never output joint commands, stage changes, memory edits, or direct object movement.
         - Use memory.recent_trajectory to understand how recent actions changed position.
+        - memory.coverage is deterministic sensor coverage from previous observations; it does
+          not reveal hidden object or green-zone locations.
         - Avoid reversing recent movement unless it is needed after a clip, rejection, or boundary.
-        - If several recent actions stay in the same sector, choose a different direction.
-        - When searching, prefer actions likely to enter unexplored sectors.
+        - When searching, prefer high estimated_new_coverage_fraction entries from
+          memory.coverage.frontier_directions.
         - If the previous action was clipped, reason from transition_feedback.applied_action.
         - If the previous action was rejected or clipped, do not repeat the same movement
           pattern unchanged.

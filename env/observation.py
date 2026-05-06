@@ -124,9 +124,12 @@ def _build_memory_snapshot(memory: Mapping[str, object] | None) -> dict[str, obj
     base_snapshot: dict[str, object] = {
         "known_green_zone": None,
         "known_object": None,
-        "explored_sectors": [],
-        "unexplored_sectors": [],
-        "search_hint": None,
+        "coverage": {
+            "searched_area_fraction": 0.0,
+            "observed_points_count": 0,
+            "recent_observation_points": [],
+            "frontier_directions": [],
+        },
         "recent_action_history": [],
         "recent_trajectory": [],
     }

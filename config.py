@@ -13,7 +13,7 @@ class Config:
     link_lengths: tuple[float, float, float] = (0.22, 0.18, 0.12)
     start_joint_angles: tuple[float, float, float] = (-0.8, 1.6, -0.8)
 
-    sensor_radius: float = 0.18
+    sensor_radius: float = 0.10
 
     grasp_radius: float = 0.04
     drop_radius: float = 0.06
@@ -42,6 +42,7 @@ class Config:
 
     search_grid_rows: int = 4
     search_grid_cols: int = 4
+    coverage_grid_resolution: int = 80
     recent_action_history_size: int = 5
     trajectory_history_size: int = 8
     memory_confidence_threshold: float = 0.7

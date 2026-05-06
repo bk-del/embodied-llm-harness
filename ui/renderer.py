@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
 from matplotlib.patches import Circle, Rectangle
 
 from config import CONFIG
 from env.kinematics import forward_kinematics
+from env.memory import EpisodeMemory
+from env.world import World
 
 
 @dataclass
@@ -15,8 +19,8 @@ class WorldRenderer:
 
     def __post_init__(self) -> None:
         self._initialized = False
-        self.fig = None
-        self.ax = None
+        self.fig: Any = None
+        self.ax: Any = None
 
     def _ensure_figure(self) -> None:
         if self._initialized or not self.enabled:
@@ -26,7 +30,7 @@ class WorldRenderer:
         self.fig, self.ax = plt.subplots(figsize=(7, 7))
         self._initialized = True
 
-    def render(self, world, memory=None) -> None:
+    def render(self, world: World, memory: EpisodeMemory | None = None) -> None:
         if not self.enabled:
             return
 
@@ -105,6 +109,16 @@ class WorldRenderer:
         # Memory overlay, optional
         if memory is not None:
             memory_state = memory.state
+            coverage_mask = memory.get_coverage_mask()
+            if coverage_mask:
+                self.ax.imshow(
+                    coverage_mask,
+                    extent=(0.0, CONFIG.workspace_width, 0.0, CONFIG.workspace_height),
+                    origin="lower",
+                    cmap=ListedColormap([(0.0, 0.0, 0.0, 0.0), (0.1, 0.45, 1.0, 0.25)]),
+                    interpolation="nearest",
+                    zorder=0,
+                )
 
             if memory_state.known_object is not None:
                 ko = memory_state.known_object.position
@@ -129,21 +143,6 @@ class WorldRenderer:
                     va="top",
                     fontsize=8,
                 )
-
-            explored = memory_state.explored_sectors
-            if explored:
-                for sector_id in sorted(explored):
-                    try:
-                        row_str, col_str = sector_id.split("_")
-                        row = int(row_str[1:])
-                        col = int(col_str[1:])
-                        cell_w = CONFIG.workspace_width / CONFIG.search_grid_cols
-                        cell_h = CONFIG.workspace_height / CONFIG.search_grid_rows
-                        cx = (col + 0.5) * cell_w
-                        cy = (row + 0.5) * cell_h
-                        self.ax.text(cx, cy, "E", ha="center", va="center", fontsize=8, alpha=0.6)
-                    except Exception:
-                        pass
 
         # Status text
         step = world.state.step_count

@@ -243,7 +243,7 @@ def _print_manual_state(observation: dict[str, object]) -> None:
 
     known_object = memory["known_object"]
     known_green_zone = memory["known_green_zone"]
-    explored_sectors = cast(list[str], memory["explored_sectors"])
+    coverage = _get_dict_section(memory, "coverage")
 
     validator_decision = feedback["validator_decision"]
     validator_reason = feedback["validator_reason"]
@@ -260,8 +260,19 @@ def _print_manual_state(observation: dict[str, object]) -> None:
         f"Object: {_format_entity_estimate(known_object)} | "
         f"Green: {_format_entity_estimate(known_green_zone)}"
     )
+    searched_area_fraction_value = coverage["searched_area_fraction"]
+    observed_points_count_value = coverage["observed_points_count"]
+    if not isinstance(searched_area_fraction_value, int | float):
+        raise ValueError("Expected coverage.searched_area_fraction to be numeric.")
+    if not isinstance(observed_points_count_value, int):
+        raise ValueError("Expected coverage.observed_points_count to be an integer.")
+
+    searched_area_fraction = float(searched_area_fraction_value)
+    observed_points_count = observed_points_count_value
     print(
-        f"Explored sectors: {', '.join(explored_sectors) if explored_sectors else 'none'}"
+        "Coverage: "
+        f"{searched_area_fraction:.1%} searched | "
+        f"{observed_points_count} observation points"
     )
     print(f"Last feedback: {validator_decision} | {validator_reason}")
 
