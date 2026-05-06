@@ -28,7 +28,7 @@ _ALLOWED_ACTIONS_BY_STAGE: Final[dict[StageName, frozenset[ActionType]]] = {
     "search": frozenset({"move", "scan", "open_gripper", "hold"}),
     "approach_object": frozenset({"move", "scan", "open_gripper", "hold"}),
     "grasp": frozenset({"close_gripper", "hold"}),
-    "transport": frozenset({"move", "hold"}),
+    "transport": frozenset({"move", "scan", "hold"}),
     "release": frozenset({"open_gripper", "hold"}),
     "success": frozenset({"hold"}),
     "failure": frozenset({"hold"}),

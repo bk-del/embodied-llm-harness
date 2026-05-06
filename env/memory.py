@@ -25,6 +25,7 @@ class MemoryState:
     explored_sectors: set[str] = field(default_factory=set)
     unexplored_sectors: dict[str, Point2D] = field(default_factory=dict)
     recent_action_history: list[dict[str, object]] = field(default_factory=list)
+    recent_trajectory: list[dict[str, object]] = field(default_factory=list)
 
 
 class EpisodeMemory:
@@ -76,6 +77,39 @@ class EpisodeMemory:
                 -CONFIG.recent_action_history_size :
             ]
 
+    def record_trajectory(
+        self,
+        *,
+        step: int,
+        stage: str,
+        start_position: Point2D,
+        end_position: Point2D,
+        requested_action: Mapping[str, object],
+        applied_action: Mapping[str, object] | None,
+        validator_decision: str,
+    ) -> None:
+        """Append a compact movement outcome to recent trajectory memory."""
+        self.state.recent_trajectory.append(
+            {
+                "step": step,
+                "stage": stage,
+                "start_position": start_position,
+                "end_position": end_position,
+                "start_sector": self._get_sector_id(start_position),
+                "end_sector": self._get_sector_id(end_position),
+                "requested_action": dict(requested_action),
+                "applied_action": dict(applied_action)
+                if applied_action is not None
+                else None,
+                "validator_decision": validator_decision,
+            }
+        )
+
+        if len(self.state.recent_trajectory) > CONFIG.trajectory_history_size:
+            self.state.recent_trajectory = self.state.recent_trajectory[
+                -CONFIG.trajectory_history_size :
+            ]
+
     def to_observation_dict(self) -> dict[str, object]:
         """Build the memory snapshot exposed in the observation."""
         unexplored_sectors = [
@@ -95,6 +129,7 @@ class EpisodeMemory:
             "unexplored_sectors": unexplored_sectors,
             "search_hint": search_hint,
             "recent_action_history": list(self.state.recent_action_history),
+            "recent_trajectory": list(self.state.recent_trajectory),
         }
 
     def _build_initial_state(self) -> MemoryState:

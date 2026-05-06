@@ -31,9 +31,11 @@ def determine_next_stage(world: World, memory: EpisodeMemory) -> StageName:
     elif _is_success(world):
         return "success"
     elif current_stage == "search":
-        return "approach_object" if _is_search_complete(memory) else "search"
+        if not _is_object_confident(memory):
+            return "search"
+        return "grasp" if _is_ready_to_grasp(world) else "approach_object"
     elif current_stage == "approach_object":
-        if not _is_search_complete(memory):
+        if not _is_object_confident(memory):
             return "search"
         if world.robot.state.holding_object:
             return "transport"
@@ -47,8 +49,6 @@ def determine_next_stage(world: World, memory: EpisodeMemory) -> StageName:
     elif current_stage == "transport":
         if not world.robot.state.holding_object:
             return _fallback_after_drop(memory)
-        if not _is_green_zone_confident(memory):
-            return "search"
         return "release" if _is_ready_to_release(world) else "transport"
     elif current_stage == "release":
         if world.robot.state.holding_object:
@@ -68,11 +68,6 @@ def update_stage(world: World, memory: EpisodeMemory) -> StageName:
 def is_terminal_stage(stage: str) -> bool:
     """Return whether the stage is terminal."""
     return stage in TERMINAL_STAGES
-
-
-def _is_search_complete(memory: EpisodeMemory) -> bool:
-    """Return whether all required entities are confidently known."""
-    return _is_green_zone_confident(memory) and _is_object_confident(memory)
 
 
 def _is_green_zone_confident(memory: EpisodeMemory) -> bool:

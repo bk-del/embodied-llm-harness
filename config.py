@@ -41,6 +41,7 @@ class Config:
     search_grid_rows: int = 4
     search_grid_cols: int = 4
     recent_action_history_size: int = 5
+    trajectory_history_size: int = 8
     memory_confidence_threshold: float = 0.7
 
 

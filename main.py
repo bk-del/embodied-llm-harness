@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from typing import cast
 
+from agent.llm_agent import AgentDecision, LLMAgent
 from config import CONFIG
 from env.executor import execute_action
 from env.memory import EpisodeMemory
@@ -50,9 +51,21 @@ def run_manual(seed: int | None = None) -> None:
                 print("Exiting manual mode.")
                 break
 
+            step_before = world.state.step_count
+            stage_before = world.state.stage
+            start_position = world.get_end_effector_position()
             memory.record_action(action)
             validation_result = validate_action(world, action)
             transition_feedback = execute_action(world, validation_result)
+            _record_trajectory(
+                memory,
+                step=step_before,
+                stage=stage_before,
+                start_position=start_position,
+                end_position=world.get_end_effector_position(),
+                feedback=transition_feedback,
+                fallback_action=action,
+            )
 
             post_observation = build_observation(world, memory, transition_feedback)
             memory.update_from_detections(_get_local_detections(post_observation))
@@ -65,9 +78,72 @@ def run_manual(seed: int | None = None) -> None:
         renderer.close()
 
 
-def run_agent() -> None:
-    """Run the agent mode placeholder."""
-    print("Agent mode is not implemented yet.")
+def run_agent(seed: int | None = None) -> None:
+    """Run the LLM agent control loop with live rendering."""
+    world = World(seed=seed)
+    memory = EpisodeMemory()
+    transition_feedback: TransitionFeedback | None = None
+    renderer = WorldRenderer()
+    agent = LLMAgent()
+    consecutive_agent_errors = 0
+
+    memory.mark_position_explored(world.get_end_effector_position())
+    initial_observation = build_observation(world, memory, transition_feedback)
+    memory.update_from_detections(_get_local_detections(initial_observation))
+    update_stage(world, memory)
+
+    renderer.render(world, memory)
+
+    try:
+        while True:
+            observation = build_observation(world, memory, transition_feedback)
+            _print_manual_state(observation)
+
+            current_stage = world.state.stage
+            if is_terminal_stage(current_stage):
+                print(f"Final stage: {current_stage}")
+                break
+
+            decision = agent.choose_action(observation)
+            _print_agent_decision(decision)
+
+            if decision.error is not None:
+                consecutive_agent_errors += 1
+                if decision.raw_response is None:
+                    print("Stopping agent mode because the model call could not run.")
+                    break
+                if consecutive_agent_errors >= 3:
+                    print("Stopping agent mode after 3 consecutive agent errors.")
+                    break
+            else:
+                consecutive_agent_errors = 0
+
+            action = decision.action
+            step_before = world.state.step_count
+            stage_before = world.state.stage
+            start_position = world.get_end_effector_position()
+            memory.record_action(action)
+            validation_result = validate_action(world, action)
+            transition_feedback = execute_action(world, validation_result)
+            _record_trajectory(
+                memory,
+                step=step_before,
+                stage=stage_before,
+                start_position=start_position,
+                end_position=world.get_end_effector_position(),
+                feedback=transition_feedback,
+                fallback_action=action,
+            )
+
+            post_observation = build_observation(world, memory, transition_feedback)
+            memory.update_from_detections(_get_local_detections(post_observation))
+            memory.mark_position_explored(world.get_end_effector_position())
+            update_stage(world, memory)
+
+            renderer.render(world, memory)
+
+    finally:
+        renderer.close()
 
 
 def run_replay() -> None:
@@ -130,6 +206,16 @@ def _print_manual_help() -> None:
     print("  quit")
     print("Valid scan directions:")
     print("  up, down, left, right, up_left, up_right, down_left, down_right")
+
+
+def _print_agent_decision(decision: AgentDecision) -> None:
+    """Print one LLM decision summary."""
+    print("Agent decision:")
+    if decision.thought:
+        print(f"  Thought: {decision.thought}")
+    print(f"  Action: {decision.action}")
+    if decision.error:
+        print(f"  Agent error: {decision.error}")
 
 
 def _print_manual_state(observation: dict[str, object]) -> None:
@@ -207,6 +293,28 @@ def _get_local_detections(observation: dict[str, object]) -> list[dict[str, obje
     return cast(list[dict[str, object]], detections)
 
 
+def _record_trajectory(
+    memory: EpisodeMemory,
+    *,
+    step: int,
+    stage: str,
+    start_position: tuple[float, float],
+    end_position: tuple[float, float],
+    feedback: TransitionFeedback,
+    fallback_action: dict[str, object],
+) -> None:
+    """Store the compact movement outcome visible to the next observation."""
+    memory.record_trajectory(
+        step=step,
+        stage=stage,
+        start_position=start_position,
+        end_position=end_position,
+        requested_action=feedback.requested_action or fallback_action,
+        applied_action=feedback.applied_action,
+        validator_decision=feedback.validator_decision or "unknown",
+    )
+
+
 def _get_dict_section(observation: dict[str, object], key: str) -> dict[str, object]:
     """Return a dictionary section from an observation."""
     value = observation.get(key)
@@ -248,7 +356,7 @@ def main() -> None:
     if args.mode == "manual":
         run_manual(seed=args.seed)
     elif args.mode == "agent":
-        run_agent()
+        run_agent(seed=args.seed)
     else:
         run_replay()
 

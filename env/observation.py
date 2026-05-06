@@ -128,6 +128,7 @@ def _build_memory_snapshot(memory: Mapping[str, object] | None) -> dict[str, obj
         "unexplored_sectors": [],
         "search_hint": None,
         "recent_action_history": [],
+        "recent_trajectory": [],
     }
 
     if memory is None:
