@@ -163,7 +163,7 @@ def _prompt_manual_action() -> dict[str, object] | None:
     """Read and parse one manual command."""
     raw_command = input(
         "Enter action "
-        "(move <dx> <dy> | scan <direction> | open | close | hold | help | quit): "
+        "(move <dx> <dy> | scan <direction> | open | close | orient | hold | help | quit): "
     ).strip()
 
     if not raw_command:
@@ -181,6 +181,8 @@ def _prompt_manual_action() -> dict[str, object] | None:
         return {"type": "open_gripper"}
     if lowered == "close":
         return {"type": "close_gripper"}
+    if lowered == "orient":
+        return {"type": "orient_gripper"}
 
     parts = raw_command.split()
     command = parts[0].lower()
@@ -210,6 +212,7 @@ def _print_manual_help() -> None:
     print("  scan <direction>")
     print("  open")
     print("  close")
+    print("  orient")
     print("  hold")
     print("  quit")
     print("Valid scan directions:")
@@ -238,6 +241,7 @@ def _print_manual_state(observation: dict[str, object]) -> None:
     stage = episode["stage"]
 
     end_effector_position = cast(tuple[float, float], arm["end_effector_position"])
+    grasp_alignment = _get_dict_section(arm, "grasp_alignment")
     gripper_open = arm["gripper_open"]
     holding_object = arm["holding_object"]
 
@@ -254,6 +258,19 @@ def _print_manual_state(observation: dict[str, object]) -> None:
         "End effector: "
         f"({end_effector_position[0]:.4f}, {end_effector_position[1]:.4f}) | "
         f"Gripper open: {gripper_open} | Holding: {holding_object}"
+    )
+    orientation_error_value = grasp_alignment["orientation_error"]
+    aligned_value = grasp_alignment["aligned"]
+    if isinstance(orientation_error_value, bool) or not isinstance(
+        orientation_error_value, int | float
+    ):
+        raise ValueError("Expected arm.grasp_alignment.orientation_error to be numeric.")
+    if not isinstance(aligned_value, bool):
+        raise ValueError("Expected arm.grasp_alignment.aligned to be a boolean.")
+    print(
+        "Grasp alignment: "
+        f"error {float(orientation_error_value):.3f} rad | "
+        f"aligned: {aligned_value}"
     )
     print(
         "Known entities | "

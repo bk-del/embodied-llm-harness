@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from config import CONFIG
-from env.kinematics import distance, get_end_effector_angle
+from env.kinematics import distance, get_end_effector_angle, get_grasp_alignment
 from env.memory import EpisodeMemory
 from env.world import Point2D, World
 
@@ -43,6 +43,10 @@ def build_observation(
             "end_effector_position": end_effector_position,
             "end_effector_angle": end_effector_angle,
             "joint_angles": joint_angles,
+            "grasp_alignment": get_grasp_alignment(
+                joint_angles,
+                world.state.object_position,
+            ),
             "gripper_open": world.robot.state.gripper_open,
             "holding_object": world.robot.state.holding_object,
             "ik_quality": "not_computed_yet",

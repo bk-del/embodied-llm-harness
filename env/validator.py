@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from config import CONFIG
-from env.kinematics import distance
+from env.kinematics import distance, get_grasp_alignment
 from env.world import World
 
 StageName = Literal[
@@ -19,7 +19,14 @@ StageName = Literal[
     "failure",
 ]
 
-ActionType = Literal["move", "scan", "open_gripper", "close_gripper", "hold"]
+ActionType = Literal[
+    "move",
+    "scan",
+    "open_gripper",
+    "close_gripper",
+    "orient_gripper",
+    "hold",
+]
 ValidationDecision = Literal["accept", "clip", "reject"]
 
 _DIAGONAL_COMPONENT: Final[float] = math.sqrt(0.5)
@@ -27,7 +34,7 @@ _DIAGONAL_COMPONENT: Final[float] = math.sqrt(0.5)
 _ALLOWED_ACTIONS_BY_STAGE: Final[dict[StageName, frozenset[ActionType]]] = {
     "search": frozenset({"move", "scan", "open_gripper", "hold"}),
     "approach_object": frozenset({"move", "scan", "open_gripper", "hold"}),
-    "grasp": frozenset({"close_gripper", "hold"}),
+    "grasp": frozenset({"orient_gripper", "close_gripper", "hold"}),
     "transport": frozenset({"move", "scan", "hold"}),
     "release": frozenset({"open_gripper", "hold"}),
     "success": frozenset({"hold"}),
@@ -225,11 +232,40 @@ def _validate_close_gripper_action(
             requested_action, "Close gripper requested outside grasp radius."
         )
 
+    alignment = get_grasp_alignment(
+        world.robot.get_joint_angles(),
+        world.state.object_position,
+    )
+    if not alignment["aligned"]:
+        return _reject(
+            requested_action,
+            "Close gripper requested before wrist orientation was aligned.",
+        )
+
     return ValidationResult(
         requested_action=requested_action,
         applied_action={"type": "close_gripper"},
         decision="accept",
         reason="Close gripper accepted.",
+    )
+
+
+def _validate_orient_gripper_action(
+    world: World,
+    action: Mapping[str, object],
+    requested_action: dict[str, object],
+) -> ValidationResult:
+    """Validate a request to align the gripper for pickup."""
+    del world
+
+    if set(action) != {"type"}:
+        raise ValueError("Orient gripper action does not accept extra fields.")
+
+    return ValidationResult(
+        requested_action=requested_action,
+        applied_action={"type": "orient_gripper"},
+        decision="accept",
+        reason="Orient gripper accepted.",
     )
 
 
@@ -254,6 +290,7 @@ _ACTION_VALIDATORS: Final[dict[ActionType, ValidatorFn]] = {
     "scan": _validate_scan_action,
     "open_gripper": _validate_open_gripper_action,
     "close_gripper": _validate_close_gripper_action,
+    "orient_gripper": _validate_orient_gripper_action,
     "hold": _validate_hold_action,
 }
 

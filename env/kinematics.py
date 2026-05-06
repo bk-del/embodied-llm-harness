@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import cos, hypot, pi, sin
+from math import acos, atan2, cos, hypot, isfinite, pi, sin, sqrt
 
 from config import CONFIG
 
@@ -78,6 +78,34 @@ def get_end_effector_angle(joint_angles: Sequence[float]) -> float:
     return forward_kinematics(joint_angles).end_effector_angle
 
 
+def get_grasp_target_angle(object_position: Point2D) -> float:
+    """Return the deterministic wrist angle for grasping an object."""
+    object_x, object_y = object_position
+    return atan2(object_y - CONFIG.base_y, object_x - CONFIG.base_x)
+
+
+def get_orientation_error(current_angle: float, target_angle: float) -> float:
+    """Return the smallest absolute angular error."""
+    return abs(_angle_difference(target_angle, current_angle))
+
+
+def get_grasp_alignment(
+    joint_angles: Sequence[float],
+    object_position: Point2D,
+) -> dict[str, object]:
+    """Return the current wrist alignment state for grasping an object."""
+    current_angle = get_end_effector_angle(joint_angles)
+    target_angle = get_grasp_target_angle(object_position)
+    orientation_error = get_orientation_error(current_angle, target_angle)
+
+    return {
+        "target_wrist_angle": target_angle,
+        "current_wrist_angle": current_angle,
+        "orientation_error": orientation_error,
+        "aligned": orientation_error <= CONFIG.orientation_tolerance_rad,
+    }
+
+
 def solve_inverse_kinematics(
     target_position: Point2D,
     initial_joint_angles: Sequence[float] | None = None,
@@ -138,6 +166,97 @@ def solve_inverse_kinematics(
         iterations=CONFIG.ik_max_iterations,
         final_error=final_error,
         near_singularity=near_singularity,
+    )
+
+
+def solve_inverse_kinematics_pose(
+    target_position: Point2D,
+    target_angle: float,
+    initial_joint_angles: Sequence[float] | None = None,
+) -> InverseKinematicsResult:
+    """Analytically solve planar 3-link IK for position plus wrist orientation."""
+    if initial_joint_angles is None:
+        initial_angles = CONFIG.start_joint_angles
+    else:
+        initial_angles = _require_three_angles(initial_joint_angles)
+
+    target_x, target_y = target_position
+    l1, l2, l3 = CONFIG.link_lengths
+    distal_length = l3 + CONFIG.gripper_finger_length
+
+    wrist_target = (
+        target_x - distal_length * cos(target_angle),
+        target_y - distal_length * sin(target_angle),
+    )
+    wrist_dx = wrist_target[0] - CONFIG.base_x
+    wrist_dy = wrist_target[1] - CONFIG.base_y
+    wrist_distance_sq = wrist_dx * wrist_dx + wrist_dy * wrist_dy
+    wrist_distance = sqrt(wrist_distance_sq)
+
+    min_reach = abs(l1 - l2)
+    max_reach = l1 + l2
+    if wrist_distance < min_reach or wrist_distance > max_reach:
+        return _failed_pose_result(
+            target_position=target_position,
+            target_angle=target_angle,
+            initial_joint_angles=initial_angles,
+        )
+
+    cos_elbow = (wrist_distance_sq - l1 * l1 - l2 * l2) / (2.0 * l1 * l2)
+    if not isfinite(cos_elbow) or cos_elbow < -1.0 or cos_elbow > 1.0:
+        return _failed_pose_result(
+            target_position=target_position,
+            target_angle=target_angle,
+            initial_joint_angles=initial_angles,
+        )
+
+    clamped_cos_elbow = _clamp(cos_elbow, -1.0, 1.0)
+    elbow_options = (acos(clamped_cos_elbow), -acos(clamped_cos_elbow))
+    candidates: list[tuple[list[float], float, float]] = []
+
+    for theta_2 in elbow_options:
+        theta_1 = atan2(wrist_dy, wrist_dx) - atan2(
+            l2 * sin(theta_2),
+            l1 + l2 * cos(theta_2),
+        )
+        theta_3 = target_angle - theta_1 - theta_2
+        joint_angles = [
+            _normalize_angle(theta_1),
+            _normalize_angle(theta_2),
+            _normalize_angle(theta_3),
+        ]
+        fk_result = forward_kinematics(joint_angles)
+        position_error = distance(fk_result.end_effector_position, target_position)
+        orientation_error = get_orientation_error(
+            fk_result.end_effector_angle,
+            target_angle,
+        )
+        if (
+            position_error <= CONFIG.ik_position_tolerance
+            and orientation_error <= CONFIG.orientation_tolerance_rad
+        ):
+            candidates.append(
+                (
+                    joint_angles,
+                    position_error,
+                    _joint_distance(joint_angles, initial_angles),
+                )
+            )
+
+    if not candidates:
+        return _failed_pose_result(
+            target_position=target_position,
+            target_angle=target_angle,
+            initial_joint_angles=initial_angles,
+        )
+
+    best_angles, final_error, _ = min(candidates, key=lambda candidate: candidate[2])
+    return InverseKinematicsResult(
+        joint_angles=best_angles,
+        success=True,
+        iterations=0,
+        final_error=final_error,
+        near_singularity=False,
     )
 
 
@@ -231,6 +350,43 @@ def _require_three_angles(joint_angles: Sequence[float]) -> tuple[float, float, 
 def _normalize_angle(angle: float) -> float:
     """Wrap an angle to [-pi, pi)."""
     return (angle + pi) % (2.0 * pi) - pi
+
+
+def _angle_difference(target_angle: float, current_angle: float) -> float:
+    """Return signed angular difference from current to target."""
+    return _normalize_angle(target_angle - current_angle)
+
+
+def _joint_distance(
+    joint_angles: Sequence[float],
+    reference_angles: Sequence[float],
+) -> float:
+    """Return an angular distance between two joint configurations."""
+    return sqrt(
+        sum(
+            _angle_difference(angle, reference) ** 2
+            for angle, reference in zip(joint_angles, reference_angles, strict=True)
+        )
+    )
+
+
+def _failed_pose_result(
+    target_position: Point2D,
+    target_angle: float,
+    initial_joint_angles: Sequence[float],
+) -> InverseKinematicsResult:
+    """Build a failed pose IK result from the initial configuration."""
+    fk_result = forward_kinematics(initial_joint_angles)
+    position_error = distance(fk_result.end_effector_position, target_position)
+    orientation_error = get_orientation_error(fk_result.end_effector_angle, target_angle)
+
+    return InverseKinematicsResult(
+        joint_angles=list(initial_joint_angles),
+        success=False,
+        iterations=0,
+        final_error=max(position_error, orientation_error),
+        near_singularity=False,
+    )
 
 
 def _clamp(value: float, lower: float, upper: float) -> float:

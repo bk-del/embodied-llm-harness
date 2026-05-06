@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from math import ceil, hypot
+from math import ceil, hypot, pi
 
 from config import CONFIG
-from env.kinematics import InverseKinematicsResult, Point2D, solve_inverse_kinematics
+from env.kinematics import (
+    InverseKinematicsResult,
+    Point2D,
+    get_grasp_target_angle,
+    solve_inverse_kinematics,
+    solve_inverse_kinematics_pose,
+)
 from env.observation import TransitionFeedback
 from env.validator import ValidationResult
 from env.world import World
@@ -46,6 +52,8 @@ def execute_action(
         feedback = _execute_open_gripper_action(world, validation_result)
     elif action_type == "close_gripper":
         feedback = _execute_close_gripper_action(world, validation_result)
+    elif action_type == "orient_gripper":
+        feedback = _execute_orient_gripper_action(world, validation_result, on_motion_step)
     elif action_type == "hold":
         feedback = _build_feedback(validation_result)
     else:
@@ -144,6 +152,28 @@ def _compute_substep_count(dx: float, dy: float) -> int:
     return max(1, ceil(distance / substep_delta))
 
 
+def _compute_joint_substep_count(
+    start_joint_angles: Sequence[float],
+    target_joint_angles: Sequence[float],
+) -> int:
+    """Compute how many smooth joint-space substeps are needed."""
+    max_delta = max(
+        abs(_angle_difference(target_angle, start_angle))
+        for start_angle, target_angle in zip(
+            start_joint_angles,
+            target_joint_angles,
+            strict=True,
+        )
+    )
+    joint_step = max(CONFIG.ik_max_joint_delta, 1e-9)
+    return max(1, ceil(max_delta / joint_step))
+
+
+def _angle_difference(target_angle: float, current_angle: float) -> float:
+    """Return signed angular difference from current to target."""
+    return (target_angle - current_angle + pi) % (2.0 * pi) - pi
+
+
 def _execute_open_gripper_action(
     world: World,
     validation_result: ValidationResult,
@@ -166,6 +196,51 @@ def _execute_close_gripper_action(
     world.robot.close_gripper()
     world.robot.set_holding_object(True)
     world.state.object_position = world.get_end_effector_position()
+
+    return _build_feedback(validation_result)
+
+
+def _execute_orient_gripper_action(
+    world: World,
+    validation_result: ValidationResult,
+    on_motion_step: MotionStepCallback | None,
+) -> TransitionFeedback:
+    """Execute a pickup wrist-alignment action through pose IK."""
+    target_angle = get_grasp_target_angle(world.state.object_position)
+    ik_result = solve_inverse_kinematics_pose(
+        target_position=world.state.object_position,
+        target_angle=target_angle,
+        initial_joint_angles=world.robot.get_joint_angles(),
+    )
+    if not ik_result.success:
+        return _build_feedback(
+            ValidationResult(
+                requested_action=validation_result.requested_action,
+                applied_action=None,
+                decision="reject",
+                reason="Validated orientation could not be executed by pose IK.",
+            )
+        )
+
+    current_joint_angles = world.robot.get_joint_angles()
+    substep_count = _compute_joint_substep_count(
+        current_joint_angles,
+        ik_result.joint_angles,
+    )
+
+    for substep_index in range(1, substep_count + 1):
+        progress = substep_index / substep_count
+        interpolated_joint_angles = [
+            current_angle + _angle_difference(target_angle, current_angle) * progress
+            for current_angle, target_angle in zip(
+                current_joint_angles,
+                ik_result.joint_angles,
+                strict=True,
+            )
+        ]
+        world.robot.set_joint_angles(interpolated_joint_angles)
+        if on_motion_step is not None:
+            on_motion_step()
 
     return _build_feedback(validation_result)
 

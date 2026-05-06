@@ -13,7 +13,7 @@ class Config:
     link_lengths: tuple[float, float, float] = (0.22, 0.18, 0.12)
     start_joint_angles: tuple[float, float, float] = (-0.8, 1.6, -0.8)
 
-    sensor_radius: float = 0.10
+    sensor_radius: float = 0.18
 
     grasp_radius: float = 0.04
     drop_radius: float = 0.06

@@ -13,6 +13,7 @@ ALLOWED_ACTION_TYPES = {
     "scan",
     "open_gripper",
     "close_gripper",
+    "orient_gripper",
     "hold",
 }
 
