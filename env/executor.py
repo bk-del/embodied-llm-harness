@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from math import ceil, hypot
 
 from config import CONFIG
 from env.kinematics import InverseKinematicsResult, Point2D, solve_inverse_kinematics
@@ -8,9 +9,13 @@ from env.observation import TransitionFeedback
 from env.validator import ValidationResult
 from env.world import World
 
+MotionStepCallback = Callable[[], None]
+
 
 def execute_action(
-    world: World, validation_result: ValidationResult
+    world: World,
+    validation_result: ValidationResult,
+    on_motion_step: MotionStepCallback | None = None,
 ) -> TransitionFeedback:
     """Apply validated action to the world and return transition feedback"""
     if validation_result.decision == "reject":
@@ -31,7 +36,12 @@ def execute_action(
 
     action_type = applied_action.get("type")
     if action_type == "move" or action_type == "scan":
-        feedback = _execute_move_like_action(world, validation_result, applied_action)
+        feedback = _execute_move_like_action(
+            world,
+            validation_result,
+            applied_action,
+            on_motion_step,
+        )
     elif action_type == "open_gripper":
         feedback = _execute_open_gripper_action(world, validation_result)
     elif action_type == "close_gripper":
@@ -56,6 +66,7 @@ def _execute_move_like_action(
     world: World,
     validation_result: ValidationResult,
     applied_action: dict[str, object],
+    on_motion_step: MotionStepCallback | None,
 ) -> TransitionFeedback:
     """Execute a validated move or scan action through IK."""
     dx = applied_action.get("dx")
@@ -79,14 +90,8 @@ def _execute_move_like_action(
             )
         )
 
-    current_position = world.get_end_effector_position()
-    target_position = (
-        current_position[0] + float(dx),
-        current_position[1] + float(dy),
-    )
-
-    ik_result = _solve_for_target(target_position, world.robot.get_joint_angles())
-    if not ik_result.success:
+    planned_joint_angles = _plan_motion(world, float(dx), float(dy))
+    if planned_joint_angles is None:
         return _build_feedback(
             ValidationResult(
                 requested_action=validation_result.requested_action,
@@ -96,10 +101,47 @@ def _execute_move_like_action(
             )
         )
 
-    world.robot.set_joint_angles(ik_result.joint_angles)
-    _update_held_object_position(world)
+    for joint_angles in planned_joint_angles:
+        world.robot.set_joint_angles(joint_angles)
+        _update_held_object_position(world)
+        if on_motion_step is not None:
+            on_motion_step()
 
     return _build_feedback(validation_result)
+
+
+def _plan_motion(world: World, dx: float, dy: float) -> list[list[float]] | None:
+    """Pre-solve all substep IK targets before mutating world state."""
+    start_x, start_y = world.get_end_effector_position()
+    substep_count = _compute_substep_count(dx, dy)
+
+    planned_joint_angles: list[list[float]] = []
+    seed_angles = world.robot.get_joint_angles()
+
+    for substep_index in range(1, substep_count + 1):
+        progress = substep_index / substep_count
+        target_position = (
+            start_x + dx * progress,
+            start_y + dy * progress,
+        )
+        ik_result = _solve_for_target(target_position, seed_angles)
+        if not ik_result.success:
+            return None
+
+        planned_joint_angles.append(ik_result.joint_angles)
+        seed_angles = ik_result.joint_angles
+
+    return planned_joint_angles
+
+
+def _compute_substep_count(dx: float, dy: float) -> int:
+    """Compute how many smooth motion substeps are needed for a delta."""
+    distance = hypot(dx, dy)
+    if distance == 0.0:
+        return 1
+
+    substep_delta = max(CONFIG.motion_substep_delta, 1e-9)
+    return max(1, ceil(distance / substep_delta))
 
 
 def _execute_open_gripper_action(

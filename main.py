@@ -56,7 +56,11 @@ def run_manual(seed: int | None = None) -> None:
             start_position = world.get_end_effector_position()
             memory.record_action(action)
             validation_result = validate_action(world, action)
-            transition_feedback = execute_action(world, validation_result)
+            transition_feedback = execute_action(
+                world,
+                validation_result,
+                on_motion_step=lambda: renderer.render(world, memory),
+            )
             _record_trajectory(
                 memory,
                 step=step_before,
@@ -124,7 +128,11 @@ def run_agent(seed: int | None = None) -> None:
             start_position = world.get_end_effector_position()
             memory.record_action(action)
             validation_result = validate_action(world, action)
-            transition_feedback = execute_action(world, validation_result)
+            transition_feedback = execute_action(
+                world,
+                validation_result,
+                on_motion_step=lambda: renderer.render(world, memory),
+            )
             _record_trajectory(
                 memory,
                 step=step_before,

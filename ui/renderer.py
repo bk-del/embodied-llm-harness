@@ -167,7 +167,7 @@ class WorldRenderer:
 
         self.fig.canvas.draw()
         self.fig.canvas.flush_events()
-        plt.pause(0.001)
+        plt.pause(CONFIG.render_pause_seconds)
 
     def close(self) -> None:
         if self._initialized and self.fig is not None:
