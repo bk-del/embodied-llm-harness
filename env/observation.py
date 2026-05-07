@@ -128,11 +128,17 @@ def _build_memory_snapshot(memory: Mapping[str, object] | None) -> dict[str, obj
     base_snapshot: dict[str, object] = {
         "known_green_zone": None,
         "known_object": None,
-        "coverage": {
+        "experience_graph": {
+            "description": (
+                "Agent-built memory of visited places and observed action outcomes only; "
+                "unknown space is not represented until sensed or probed."
+            ),
             "searched_area_fraction": 0.0,
             "observed_points_count": 0,
-            "recent_observation_points": [],
-            "frontier_directions": [],
+            "current_place": None,
+            "recent_path": [],
+            "nearby_places": [],
+            "nearest_place_with_untried_exits": None,
         },
         "recent_action_history": [],
         "recent_trajectory": [],
