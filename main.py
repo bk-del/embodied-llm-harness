@@ -71,9 +71,9 @@ def run_manual(seed: int | None = None) -> None:
                 fallback_action=action,
             )
 
+            memory.mark_position_explored(world.get_end_effector_position())
             post_observation = build_observation(world, memory, transition_feedback)
             memory.update_from_detections(_get_local_detections(post_observation))
-            memory.mark_position_explored(world.get_end_effector_position())
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -143,9 +143,9 @@ def run_agent(seed: int | None = None) -> None:
                 fallback_action=action,
             )
 
+            memory.mark_position_explored(world.get_end_effector_position())
             post_observation = build_observation(world, memory, transition_feedback)
             memory.update_from_detections(_get_local_detections(post_observation))
-            memory.mark_position_explored(world.get_end_effector_position())
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -247,7 +247,7 @@ def _print_manual_state(observation: dict[str, object]) -> None:
 
     known_object = memory["known_object"]
     known_green_zone = memory["known_green_zone"]
-    coverage = _get_dict_section(memory, "coverage")
+    exploration_digest = _get_dict_section(memory, "exploration_digest")
 
     validator_decision = feedback["validator_decision"]
     validator_reason = feedback["validator_reason"]
@@ -261,35 +261,35 @@ def _print_manual_state(observation: dict[str, object]) -> None:
     )
     orientation_error_value = grasp_alignment["orientation_error"]
     aligned_value = grasp_alignment["aligned"]
-    if isinstance(orientation_error_value, bool) or not isinstance(
-        orientation_error_value, int | float
-    ):
-        raise ValueError("Expected arm.grasp_alignment.orientation_error to be numeric.")
     if not isinstance(aligned_value, bool):
         raise ValueError("Expected arm.grasp_alignment.aligned to be a boolean.")
-    print(
-        "Grasp alignment: "
-        f"error {float(orientation_error_value):.3f} rad | "
-        f"aligned: {aligned_value}"
-    )
+    if orientation_error_value is None:
+        print("Grasp alignment: unavailable | aligned: False")
+    else:
+        if isinstance(orientation_error_value, bool) or not isinstance(
+            orientation_error_value, int | float
+        ):
+            raise ValueError("Expected arm.grasp_alignment.orientation_error to be numeric.")
+        print(
+            "Grasp alignment: "
+            f"error {float(orientation_error_value):.3f} rad | "
+            f"aligned: {aligned_value}"
+        )
     print(
         "Known entities | "
         f"Object: {_format_entity_estimate(known_object)} | "
         f"Green: {_format_entity_estimate(known_green_zone)}"
     )
-    searched_area_fraction_value = coverage["searched_area_fraction"]
-    observed_points_count_value = coverage["observed_points_count"]
-    if not isinstance(searched_area_fraction_value, int | float):
-        raise ValueError("Expected coverage.searched_area_fraction to be numeric.")
-    if not isinstance(observed_points_count_value, int):
-        raise ValueError("Expected coverage.observed_points_count to be an integer.")
-
-    searched_area_fraction = float(searched_area_fraction_value)
-    observed_points_count = observed_points_count_value
+    status_value = exploration_digest["exploration_status"]
+    frontier_nodes = exploration_digest["frontier_nodes"]
+    if not isinstance(status_value, str):
+        raise ValueError("Expected exploration_digest.exploration_status to be a string.")
+    if not isinstance(frontier_nodes, list):
+        raise ValueError("Expected exploration_digest.frontier_nodes to be a list.")
     print(
-        "Coverage: "
-        f"{searched_area_fraction:.1%} searched | "
-        f"{observed_points_count} observation points"
+        "Exploration: "
+        f"{status_value} | "
+        f"{len(frontier_nodes)} frontier nodes"
     )
     print(f"Last feedback: {validator_decision} | {validator_reason}")
 
