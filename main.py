@@ -11,6 +11,7 @@ from env.observation import TransitionFeedback, build_observation
 from env.stages import is_terminal_stage, update_stage
 from env.validator import validate_action
 from env.world import World
+from tracking import tracked_terminal_output
 from ui.renderer import WorldRenderer
 
 
@@ -71,9 +72,9 @@ def run_manual(seed: int | None = None) -> None:
                 fallback_action=action,
             )
 
+            memory.mark_position_explored(world.get_end_effector_position())
             post_observation = build_observation(world, memory, transition_feedback)
             memory.update_from_detections(_get_local_detections(post_observation))
-            memory.mark_position_explored(world.get_end_effector_position())
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -143,9 +144,9 @@ def run_agent(seed: int | None = None) -> None:
                 fallback_action=action,
             )
 
+            memory.mark_position_explored(world.get_end_effector_position())
             post_observation = build_observation(world, memory, transition_feedback)
             memory.update_from_detections(_get_local_detections(post_observation))
-            memory.mark_position_explored(world.get_end_effector_position())
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -247,7 +248,7 @@ def _print_manual_state(observation: dict[str, object]) -> None:
 
     known_object = memory["known_object"]
     known_green_zone = memory["known_green_zone"]
-    coverage = _get_dict_section(memory, "coverage")
+    exploration_digest = _get_dict_section(memory, "exploration_digest")
 
     validator_decision = feedback["validator_decision"]
     validator_reason = feedback["validator_reason"]
@@ -277,19 +278,16 @@ def _print_manual_state(observation: dict[str, object]) -> None:
         f"Object: {_format_entity_estimate(known_object)} | "
         f"Green: {_format_entity_estimate(known_green_zone)}"
     )
-    searched_area_fraction_value = coverage["searched_area_fraction"]
-    observed_points_count_value = coverage["observed_points_count"]
-    if not isinstance(searched_area_fraction_value, int | float):
-        raise ValueError("Expected coverage.searched_area_fraction to be numeric.")
-    if not isinstance(observed_points_count_value, int):
-        raise ValueError("Expected coverage.observed_points_count to be an integer.")
-
-    searched_area_fraction = float(searched_area_fraction_value)
-    observed_points_count = observed_points_count_value
+    status_value = exploration_digest["exploration_status"]
+    frontier_nodes = exploration_digest["frontier_nodes"]
+    if not isinstance(status_value, str):
+        raise ValueError("Expected exploration_digest.exploration_status to be a string.")
+    if not isinstance(frontier_nodes, list):
+        raise ValueError("Expected exploration_digest.frontier_nodes to be a list.")
     print(
-        "Coverage: "
-        f"{searched_area_fraction:.1%} searched | "
-        f"{observed_points_count} observation points"
+        "Exploration: "
+        f"{status_value} | "
+        f"{len(frontier_nodes)} frontier nodes"
     )
     print(f"Last feedback: {validator_decision} | {validator_reason}")
 
@@ -381,20 +379,21 @@ def main() -> None:
     """Run the selected harness mode."""
     args = parse_args()
 
-    print("Starting embodied-llm-harness")
-    print(
-        "Workspace: "
-        f"{CONFIG.workspace_width:.2f} x {CONFIG.workspace_height:.2f} | "
-        f"Max move delta: {CONFIG.max_move_delta:.2f} | "
-        f"Step budget: {CONFIG.step_budget}"
-    )
+    with tracked_terminal_output():
+        print("Starting embodied-llm-harness")
+        print(
+            "Workspace: "
+            f"{CONFIG.workspace_width:.2f} x {CONFIG.workspace_height:.2f} | "
+            f"Max move delta: {CONFIG.max_move_delta:.2f} | "
+            f"Step budget: {CONFIG.step_budget}"
+        )
 
-    if args.mode == "manual":
-        run_manual(seed=args.seed)
-    elif args.mode == "agent":
-        run_agent(seed=args.seed)
-    else:
-        run_replay()
+        if args.mode == "manual":
+            run_manual(seed=args.seed)
+        elif args.mode == "agent":
+            run_agent(seed=args.seed)
+        else:
+            run_replay()
 
 
 if __name__ == "__main__":

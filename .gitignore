@@ -28,6 +28,7 @@ dist/
 logs/*.jsonl
 logs/*.log
 logs/*.txt
+tracking/*.txt
 
 # OS / editor files
 .DS_Store

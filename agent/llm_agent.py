@@ -8,6 +8,7 @@ from openai import OpenAI
 
 from agent.parser import parse_agent_response
 from agent.prompts import build_agent_prompt
+from tracking import log_prompt_response
 
 DEFAULT_MODEL = "gpt-4.1-mini"
 HOLD_ACTION = {"type": "hold"}
@@ -47,12 +48,19 @@ class LLMAgent:
                 input=prompt,
             )
         except Exception as exc:
+            log_prompt_response(prompt=prompt, response=None, error=str(exc))
             return _fallback(f"OpenAI request failed: {exc}")
 
         raw_response = getattr(response, "output_text", None)
         if not isinstance(raw_response, str) or not raw_response.strip():
+            log_prompt_response(
+                prompt=prompt,
+                response=None,
+                error="OpenAI response did not include text output.",
+            )
             return _fallback("OpenAI response did not include text output.")
 
+        log_prompt_response(prompt=prompt, response=raw_response)
         parsed = parse_agent_response(raw_response)
         if not parsed.ok or parsed.action is None:
             return AgentDecision(
