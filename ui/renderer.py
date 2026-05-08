@@ -125,7 +125,7 @@ class WorldRenderer:
                 )
 
             if memory_state.known_object is not None:
-                ko = memory_state.known_object.position
+                ko = memory.to_world_position(memory_state.known_object.position)
                 self.ax.scatter([ko[0]], [ko[1]], s=50, marker="x")
                 self.ax.text(
                     ko[0],
@@ -137,7 +137,7 @@ class WorldRenderer:
                 )
 
             if memory_state.known_green_zone is not None:
-                kg = memory_state.known_green_zone.position
+                kg = memory.to_world_position(memory_state.known_green_zone.position)
                 self.ax.scatter([kg[0]], [kg[1]], s=50, marker="x")
                 self.ax.text(
                     kg[0],
