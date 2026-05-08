@@ -9,6 +9,8 @@ from config import CONFIG
 from env.kinematics import distance, get_grasp_alignment
 from env.world import World
 
+Point2D = tuple[float, float]
+
 StageName = Literal[
     "search",
     "approach_object",
@@ -41,6 +43,15 @@ _ALLOWED_ACTIONS_BY_STAGE: Final[dict[StageName, frozenset[ActionType]]] = {
     "failure": frozenset({"hold"}),
 }
 
+_ACTION_TYPE_ORDER: Final[tuple[ActionType, ...]] = (
+    "move",
+    "scan",
+    "open_gripper",
+    "close_gripper",
+    "orient_gripper",
+    "hold",
+)
+
 _SCAN_DIRECTION_DELTAS: Final[dict[str, tuple[float, float]]] = {
     "up": (0.0, 1.0),
     "down": (0.0, -1.0),
@@ -61,6 +72,7 @@ class ValidationResult:
     applied_action: dict[str, object] | None
     decision: ValidationDecision
     reason: str
+    workspace_boundary_contact: Point2D | None = None
 
 
 ValidatorFn = Callable[
@@ -98,6 +110,15 @@ def validate_action(world: World, action: Mapping[str, object]) -> ValidationRes
         return validator(world, action, requested_action)
     except ValueError as exc:
         return _reject(requested_action, str(exc))
+
+
+def get_allowed_action_types_for_stage(stage: str) -> list[str]:
+    """Return validator-backed action types allowed by the current stage."""
+    if stage not in _ALLOWED_ACTIONS_BY_STAGE:
+        raise ValueError(f"Unsupported stage: {stage!r}")
+
+    allowed_actions = _ALLOWED_ACTIONS_BY_STAGE[stage]
+    return [action_type for action_type in _ACTION_TYPE_ORDER if action_type in allowed_actions]
 
 
 def _validate_move_action(
@@ -141,12 +162,18 @@ def _validate_move_action(
         or unclamped_target_x != target_x
         or unclamped_target_y != target_y
     )
+    workspace_boundary_contact = (
+        target_position
+        if unclamped_target_x != target_x or unclamped_target_y != target_y
+        else None
+    )
 
     return ValidationResult(
         requested_action=requested_action,
         applied_action={"type": "move", "dx": applied_dx, "dy": applied_dy},
         decision="clip" if was_clipped else "accept",
         reason="Move clipped to safe bounds." if was_clipped else "Move accepted.",
+        workspace_boundary_contact=workspace_boundary_contact,
     )
 
 
@@ -193,6 +220,7 @@ def _validate_scan_action(
             if move_result.decision == "clip"
             else "Scan accepted."
         ),
+        workspace_boundary_contact=move_result.workspace_boundary_contact,
     )
 
 

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import cos, sin
 from typing import Any
 
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap
-from matplotlib.patches import Circle, Rectangle
+from matplotlib.patches import Circle, Rectangle, Wedge
 
 from config import CONFIG
 from env.kinematics import forward_kinematics
@@ -51,15 +51,6 @@ class WorldRenderer:
                 linewidth=2.0,
             )
         )
-
-        # Optional search grid
-        for row in range(1, CONFIG.search_grid_rows):
-            y = row * (CONFIG.workspace_height / CONFIG.search_grid_rows)
-            self.ax.plot([0.0, CONFIG.workspace_width], [y, y], linestyle=":", linewidth=0.8)
-
-        for col in range(1, CONFIG.search_grid_cols):
-            x = col * (CONFIG.workspace_width / CONFIG.search_grid_cols)
-            self.ax.plot([x, x], [0.0, CONFIG.workspace_height], linestyle=":", linewidth=0.8)
 
         # Robot arm
         joint_angles = world.robot.get_joint_angles()
@@ -113,16 +104,8 @@ class WorldRenderer:
         # Memory overlay, optional
         if memory is not None:
             memory_state = memory.state
-            coverage_mask = memory.get_coverage_mask()
-            if coverage_mask:
-                self.ax.imshow(
-                    coverage_mask,
-                    extent=(0.0, CONFIG.workspace_width, 0.0, CONFIG.workspace_height),
-                    origin="lower",
-                    cmap=ListedColormap([(0.0, 0.0, 0.0, 0.0), (0.1, 0.45, 1.0, 0.25)]),
-                    interpolation="nearest",
-                    zorder=0,
-                )
+            self._draw_search_radius_bubbles(memory)
+            self._draw_polar_search_memory(memory)
 
             if memory_state.known_object is not None:
                 ko = memory_state.known_object.position
@@ -171,6 +154,101 @@ class WorldRenderer:
         self.fig.canvas.draw()
         self.fig.canvas.flush_events()
         plt.pause(CONFIG.render_pause_seconds)
+
+    def _draw_search_radius_bubbles(self, memory: EpisodeMemory) -> None:
+        """Draw accumulated sensor-radius footprints for human debugging."""
+        assert self.ax is not None
+
+        explored_positions = memory.get_explored_positions()
+        if not explored_positions:
+            return
+
+        for index, position in enumerate(explored_positions):
+            alpha = 0.07 if index < len(explored_positions) - 1 else 0.16
+            self.ax.add_patch(
+                Circle(
+                    position,
+                    CONFIG.sensor_radius,
+                    facecolor="#3b82f6",
+                    edgecolor="#1d4ed8",
+                    linewidth=0.8,
+                    alpha=alpha,
+                    zorder=0,
+                )
+            )
+
+        latest_position = explored_positions[-1]
+        self.ax.scatter(
+            [latest_position[0]],
+            [latest_position[1]],
+            s=24,
+            color="#1d4ed8",
+            zorder=3,
+        )
+
+    def _draw_polar_search_memory(self, memory: EpisodeMemory) -> None:
+        """Draw waypoint-centered polar occupancy without filling unknown interiors."""
+        assert self.ax is not None
+
+        waypoint = memory.state.waypoint
+        if waypoint is None:
+            return
+
+        self.ax.scatter(
+            [waypoint[0]],
+            [waypoint[1]],
+            s=130,
+            marker="*",
+            color="#7a3db8",
+            label="Waypoint",
+            zorder=5,
+        )
+        self.ax.text(
+            waypoint[0],
+            waypoint[1] - 0.035,
+            "Waypoint",
+            ha="center",
+            va="top",
+            fontsize=8,
+            color="#7a3db8",
+        )
+
+        cells = memory.get_polar_occupancy_cells()
+        for cell in cells:
+            coverage = cell.get("coverage")
+            wall_contact = cell.get("wall_contact") is True
+            if coverage == "explored":
+                facecolor = "#2563eb"
+                alpha = 0.15
+            elif coverage == "partially_explored":
+                facecolor = "#60a5fa"
+                alpha = 0.08
+            else:
+                facecolor = "none"
+                alpha = 0.0
+
+            radius_outer = _require_float(cell, "radius_outer")
+            radius_inner = _require_float(cell, "radius_inner")
+            angle_start = _require_float(cell, "angle_start_deg")
+            angle_end = _require_float(cell, "angle_end_deg")
+            edgecolor = "#dc2626" if wall_contact else "#64748b"
+            linewidth = 0.8 if wall_contact else 0.35
+            hatch = "///" if wall_contact else None
+            self.ax.add_patch(
+                Wedge(
+                    waypoint,
+                    radius_outer,
+                    angle_start,
+                    angle_end,
+                    width=radius_outer - radius_inner,
+                    facecolor=facecolor,
+                    edgecolor=edgecolor,
+                    linewidth=linewidth,
+                    alpha=alpha if facecolor != "none" else 0.28,
+                    hatch=hatch,
+                    zorder=1,
+                )
+            )
 
     def _draw_gripper(
         self,
@@ -226,3 +304,10 @@ class WorldRenderer:
         self._initialized = False
         self.fig = None
         self.ax = None
+
+
+def _require_float(data: Mapping[str, object], key: str) -> float:
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"Expected polar cell {key!r} to be numeric.")
+    return float(value)

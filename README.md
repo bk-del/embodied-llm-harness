@@ -1,8 +1,17 @@
+# embodied-llm-harness
 
+This harness runs a fixed-base 2D robot arm with structured observations and an
+LLM planner. The agent must find an object, pick it up, find the green zone, and
+place the object inside it.
 
+The agent-facing spatial model is waypoint-relative and current-pose-relative.
+At episode start, the initial end-effector position becomes a fixed waypoint.
+The LLM receives current position, known targets, recent motion, and a fixed
+waypoint-centered polar occupancy map of searched space. Absolute simulator
+coordinates remain internal to execution, memory updates, terminal debugging,
+and rendering.
 
-- problem 1: Agent was continously back tracking and had no idea where to go next - created very inefficent searching even though it was able to find the object and drop off point eventually. 
-Added context to where the agent has explored, not explored, what the search grid is
-- Added in information about the unsearched areas which greatly increased the rate at which it converged and reduced bad move attempts almost completely but wanted to make the model have to search and not have heuristic information 
-
-- originally had it such that the agent would need to search for both the drop area (green) and the object then implement the mission, the robot kept on trying to pick up the object if it found it first and since logically it is better the robot can pick up the object then continue to be more effiecent this was adapted
+Search memory is derived from actual end-effector sensor footprints. Each polar
+cell is reported as explored, partially explored, or unknown, so holes and
+disconnected searched regions remain visible instead of being filled by an outer
+hull.

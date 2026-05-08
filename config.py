@@ -43,11 +43,21 @@ class Config:
     initial_stage: str = "search"
     initial_objective: str = "Find the object and place it in the green zone."
 
-    search_grid_rows: int = 4
-    search_grid_cols: int = 4
-    coverage_grid_resolution: int = 80
-    recent_action_history_size: int = 5
-    trajectory_history_size: int = 8
+    polar_occupancy_angle_bins: int = 16
+    polar_occupancy_radial_band_edges: tuple[float, ...] = (
+        0.0,
+        0.12,
+        0.24,
+        0.36,
+        0.48,
+        0.60,
+        0.72,
+    )
+    polar_occupancy_explored_threshold: float = 0.6
+    polar_occupancy_partial_threshold: float = 0.2
+    polar_occupancy_radial_samples: int = 3
+    polar_occupancy_angular_samples: int = 3
+    scan_exhaustion_progress_fraction: float = 0.25
     memory_confidence_threshold: float = 0.7
 
 

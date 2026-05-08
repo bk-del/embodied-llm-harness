@@ -1,30 +1,33 @@
 from __future__ import annotations
 
 import argparse
-from typing import cast
+import traceback
+from typing import TYPE_CHECKING, cast
 
-from agent.llm_agent import AgentDecision, LLMAgent
 from config import CONFIG
 from env.executor import execute_action
-from env.memory import EpisodeMemory
-from env.observation import TransitionFeedback, build_observation
+from env.memory import EntityEstimate, EpisodeMemory
+from env.observation import TransitionFeedback, build_observation, collect_local_detections
 from env.stages import is_terminal_stage, update_stage
 from env.validator import validate_action
 from env.world import World
-from ui.renderer import WorldRenderer
+from tracking_logger import track_terminal_output
+
+if TYPE_CHECKING:
+    from agent.llm_agent import AgentDecision
 
 
 def run_manual(seed: int | None = None) -> None:
     """Run the manual control loop with live rendering."""
+    from ui.renderer import WorldRenderer
+
     world = World(seed=seed)
     memory = EpisodeMemory()
     transition_feedback: TransitionFeedback | None = None
     renderer = WorldRenderer()
 
-    # Initial memory/stage setup
     memory.mark_position_explored(world.get_end_effector_position())
-    initial_observation = build_observation(world, memory, transition_feedback)
-    memory.update_from_detections(_get_local_detections(initial_observation))
+    memory.update_from_detections(collect_local_detections(world))
     update_stage(world, memory)
 
     renderer.render(world, memory)
@@ -32,7 +35,7 @@ def run_manual(seed: int | None = None) -> None:
     try:
         while True:
             observation = build_observation(world, memory, transition_feedback)
-            _print_manual_state(observation)
+            _print_manual_state(observation, world, memory)
 
             current_stage = world.state.stage
             if is_terminal_stage(current_stage):
@@ -51,29 +54,16 @@ def run_manual(seed: int | None = None) -> None:
                 print("Exiting manual mode.")
                 break
 
-            step_before = world.state.step_count
-            stage_before = world.state.stage
-            start_position = world.get_end_effector_position()
-            memory.record_action(action)
             validation_result = validate_action(world, action)
             transition_feedback = execute_action(
                 world,
                 validation_result,
                 on_motion_step=lambda: renderer.render(world, memory),
             )
-            _record_trajectory(
-                memory,
-                step=step_before,
-                stage=stage_before,
-                start_position=start_position,
-                end_position=world.get_end_effector_position(),
-                feedback=transition_feedback,
-                fallback_action=action,
-            )
+            _record_learned_wall_contact(memory, validation_result, transition_feedback)
 
-            post_observation = build_observation(world, memory, transition_feedback)
-            memory.update_from_detections(_get_local_detections(post_observation))
             memory.mark_position_explored(world.get_end_effector_position())
+            memory.update_from_detections(collect_local_detections(world))
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -84,6 +74,9 @@ def run_manual(seed: int | None = None) -> None:
 
 def run_agent(seed: int | None = None) -> None:
     """Run the LLM agent control loop with live rendering."""
+    from agent.llm_agent import LLMAgent
+    from ui.renderer import WorldRenderer
+
     world = World(seed=seed)
     memory = EpisodeMemory()
     transition_feedback: TransitionFeedback | None = None
@@ -92,8 +85,7 @@ def run_agent(seed: int | None = None) -> None:
     consecutive_agent_errors = 0
 
     memory.mark_position_explored(world.get_end_effector_position())
-    initial_observation = build_observation(world, memory, transition_feedback)
-    memory.update_from_detections(_get_local_detections(initial_observation))
+    memory.update_from_detections(collect_local_detections(world))
     update_stage(world, memory)
 
     renderer.render(world, memory)
@@ -101,7 +93,7 @@ def run_agent(seed: int | None = None) -> None:
     try:
         while True:
             observation = build_observation(world, memory, transition_feedback)
-            _print_manual_state(observation)
+            _print_manual_state(observation, world, memory)
 
             current_stage = world.state.stage
             if is_terminal_stage(current_stage):
@@ -123,29 +115,16 @@ def run_agent(seed: int | None = None) -> None:
                 consecutive_agent_errors = 0
 
             action = decision.action
-            step_before = world.state.step_count
-            stage_before = world.state.stage
-            start_position = world.get_end_effector_position()
-            memory.record_action(action)
             validation_result = validate_action(world, action)
             transition_feedback = execute_action(
                 world,
                 validation_result,
                 on_motion_step=lambda: renderer.render(world, memory),
             )
-            _record_trajectory(
-                memory,
-                step=step_before,
-                stage=stage_before,
-                start_position=start_position,
-                end_position=world.get_end_effector_position(),
-                feedback=transition_feedback,
-                fallback_action=action,
-            )
+            _record_learned_wall_contact(memory, validation_result, transition_feedback)
 
-            post_observation = build_observation(world, memory, transition_feedback)
-            memory.update_from_detections(_get_local_detections(post_observation))
             memory.mark_position_explored(world.get_end_effector_position())
+            memory.update_from_detections(collect_local_detections(world))
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -229,126 +208,194 @@ def _print_agent_decision(decision: AgentDecision) -> None:
         print(f"  Agent error: {decision.error}")
 
 
-def _print_manual_state(observation: dict[str, object]) -> None:
+def _print_manual_state(
+    observation: dict[str, object],
+    world: World,
+    memory: EpisodeMemory,
+) -> None:
     """Print a compact summary of the current manual state."""
     episode = _get_dict_section(observation, "episode")
     arm = _get_dict_section(observation, "arm")
-    memory = _get_dict_section(observation, "memory")
+    relative_state = _get_dict_section(observation, "relative_state")
+    search_memory = _get_dict_section(observation, "search_memory")
+    available_actions = _get_dict_section(observation, "available_actions")
+    known_entities = _get_dict_section(observation, "known_entities")
+    task_readiness = _get_dict_section(observation, "task_readiness")
+    recommended_actions = _get_dict_section(observation, "recommended_actions")
     feedback = _get_dict_section(observation, "transition_feedback")
 
     step = episode["step"]
     step_budget_remaining = episode["step_budget_remaining"]
     stage = episode["stage"]
 
-    end_effector_position = cast(tuple[float, float], arm["end_effector_position"])
     grasp_alignment = _get_dict_section(arm, "grasp_alignment")
     gripper_open = arm["gripper_open"]
     holding_object = arm["holding_object"]
 
-    known_object = memory["known_object"]
-    known_green_zone = memory["known_green_zone"]
-    coverage = _get_dict_section(memory, "coverage")
-
     validator_decision = feedback["validator_decision"]
     validator_reason = feedback["validator_reason"]
+    end_effector_position = world.get_end_effector_position()
+    current_relative_position = _get_dict_section(relative_state, "current_position")
+    current_relative_dx = _get_numeric_field(current_relative_position, "dx")
+    current_relative_dy = _get_numeric_field(current_relative_position, "dy")
+    action_types = available_actions.get("action_types")
+    scan_directions = available_actions.get("scan_directions")
 
     print()
     print(f"Step: {step} | Remaining: {step_budget_remaining} | Stage: {stage}")
     print(
         "End effector: "
         f"({end_effector_position[0]:.4f}, {end_effector_position[1]:.4f}) | "
+        "Relative: "
+        f"({current_relative_dx:.4f}, "
+        f"{current_relative_dy:.4f}) | "
         f"Gripper open: {gripper_open} | Holding: {holding_object}"
     )
     orientation_error_value = grasp_alignment["orientation_error"]
     aligned_value = grasp_alignment["aligned"]
-    if isinstance(orientation_error_value, bool) or not isinstance(
-        orientation_error_value, int | float
-    ):
-        raise ValueError("Expected arm.grasp_alignment.orientation_error to be numeric.")
-    if not isinstance(aligned_value, bool):
-        raise ValueError("Expected arm.grasp_alignment.aligned to be a boolean.")
-    print(
-        "Grasp alignment: "
-        f"error {float(orientation_error_value):.3f} rad | "
-        f"aligned: {aligned_value}"
-    )
+    if orientation_error_value is None or aligned_value is None:
+        print("Grasp alignment: object unknown")
+    else:
+        if isinstance(orientation_error_value, bool) or not isinstance(
+            orientation_error_value, int | float
+        ):
+            raise ValueError("Expected arm.grasp_alignment.orientation_error to be numeric.")
+        if not isinstance(aligned_value, bool):
+            raise ValueError("Expected arm.grasp_alignment.aligned to be a boolean.")
+        print(
+            "Grasp alignment: "
+            f"error {float(orientation_error_value):.3f} rad | "
+            f"aligned: {aligned_value}"
+        )
     print(
         "Known entities | "
-        f"Object: {_format_entity_estimate(known_object)} | "
-        f"Green: {_format_entity_estimate(known_green_zone)}"
+        f"Object: {_format_entity_estimate(memory.state.known_object)} | "
+        f"Green: {_format_entity_estimate(memory.state.known_green_zone)}"
     )
-    searched_area_fraction_value = coverage["searched_area_fraction"]
-    observed_points_count_value = coverage["observed_points_count"]
-    if not isinstance(searched_area_fraction_value, int | float):
-        raise ValueError("Expected coverage.searched_area_fraction to be numeric.")
-    if not isinstance(observed_points_count_value, int):
-        raise ValueError("Expected coverage.observed_points_count to be an integer.")
-
-    searched_area_fraction = float(searched_area_fraction_value)
-    observed_points_count = observed_points_count_value
     print(
-        "Coverage: "
-        f"{searched_area_fraction:.1%} searched | "
-        f"{observed_points_count} observation points"
+        "Current target vectors | "
+        f"Object: {_format_current_pose_vector(known_entities, 'object')} | "
+        f"Green: {_format_current_pose_vector(known_entities, 'green_zone')}"
+    )
+    print(
+        "Task readiness | "
+        f"within grasp: {task_readiness['within_grasp_radius']} | "
+        f"can grasp: {task_readiness['can_attempt_grasp_now']} | "
+        f"can align: {task_readiness['can_align_gripper_now']} | "
+        f"can pick up: {task_readiness['can_pick_up_now']}"
+    )
+    print(
+        "Recommended | "
+        f"approach: {recommended_actions['approach_object_move']} | "
+        f"transport: {recommended_actions['transport_green_zone_move']}"
+    )
+    search_counts = _count_search_memory_states(search_memory)
+    if not isinstance(scan_directions, list):
+        raise ValueError("Expected available_actions.scan_directions to be a list.")
+    if not isinstance(action_types, list):
+        raise ValueError("Expected available_actions.action_types to be a list.")
+    print(
+        "Search memory: "
+        f"{search_counts['angle_bins']} angle bins | "
+        f"{search_counts['radial_bands']} radial bands | "
+        f"explored {search_counts['explored']} | "
+        f"partial {search_counts['partially_explored']} | "
+        f"unknown {search_counts['unknown']} | "
+        f"wall cells {search_counts['wall_contact']} | "
+        f"actions: {', '.join(str(action_type) for action_type in action_types)} | "
+        f"scans: {', '.join(str(direction) for direction in scan_directions)}"
     )
     print(f"Last feedback: {validator_decision} | {validator_reason}")
 
 
-def _format_entity_estimate(entity: object) -> str:
+def _format_entity_estimate(entity: EntityEstimate | None) -> str:
     """Format an entity estimate for terminal output."""
     if entity is None:
         return "unknown"
 
-    if not isinstance(entity, dict):
+    position = entity.position
+    return f"({position[0]:.4f}, {position[1]:.4f}) @ {entity.confidence:.2f}"
+
+
+def _format_current_pose_vector(known_entities: dict[str, object], entity_key: str) -> str:
+    entity = known_entities.get(entity_key)
+    if not isinstance(entity, dict) or entity.get("known") is not True:
+        return "unknown"
+
+    vector = entity.get("relative_to_current_pose")
+    if not isinstance(vector, dict):
         return "invalid"
 
-    position = entity.get("position")
-    confidence = entity.get("confidence")
-
-    if not isinstance(position, tuple | list) or len(position) != 2:
+    dx = vector.get("dx")
+    dy = vector.get("dy")
+    distance_value = vector.get("distance")
+    if (
+        isinstance(dx, bool)
+        or isinstance(dy, bool)
+        or isinstance(distance_value, bool)
+        or not isinstance(dx, int | float)
+        or not isinstance(dy, int | float)
+        or not isinstance(distance_value, int | float)
+    ):
         return "invalid"
 
-    if isinstance(confidence, bool) or not isinstance(confidence, int | float):
-        return "invalid"
-
-    return f"({float(position[0]):.4f}, {float(position[1]):.4f}) @ {float(confidence):.2f}"
+    return f"dx {float(dx):.4f}, dy {float(dy):.4f}, dist {float(distance_value):.4f}"
 
 
-def _get_local_detections(observation: dict[str, object]) -> list[dict[str, object]]:
-    """Return the local detections from an observation."""
-    sensor = _get_dict_section(observation, "sensor")
-    detections = sensor.get("local_detections")
+def _count_search_memory_states(search_memory: dict[str, object]) -> dict[str, int]:
+    """Count polar occupancy states for terminal debugging."""
+    bins = search_memory.get("bins")
+    if not isinstance(bins, list):
+        raise ValueError("Expected search_memory.bins to be a list.")
 
-    if not isinstance(detections, list):
-        raise ValueError("Observation field 'sensor.local_detections' must be a list.")
+    counts = {
+        "angle_bins": len(bins),
+        "radial_bands": 0,
+        "explored": 0,
+        "partially_explored": 0,
+        "unknown": 0,
+        "wall_contact": 0,
+    }
+    for bin_entry in bins:
+        if not isinstance(bin_entry, dict):
+            raise ValueError("Expected each search memory bin to be a dictionary.")
+        bands = bin_entry.get("bands")
+        if not isinstance(bands, list):
+            raise ValueError("Expected search memory bin bands to be a list.")
+        counts["radial_bands"] = max(counts["radial_bands"], len(bands))
+        for band in bands:
+            if not isinstance(band, dict):
+                raise ValueError("Expected each search memory band to be a dictionary.")
+            coverage = band.get("coverage")
+            if coverage not in {"explored", "partially_explored", "unknown"}:
+                raise ValueError(f"Unexpected search memory coverage: {coverage!r}")
+            if band.get("wall_contact") is True:
+                counts["wall_contact"] += 1
+            counts[str(coverage)] += 1
 
-    for detection in detections:
-        if not isinstance(detection, dict):
-            raise ValueError("Each local detection must be a dictionary.")
-
-    return cast(list[dict[str, object]], detections)
+    return counts
 
 
-def _record_trajectory(
+def _record_learned_wall_contact(
     memory: EpisodeMemory,
-    *,
-    step: int,
-    stage: str,
-    start_position: tuple[float, float],
-    end_position: tuple[float, float],
+    validation_result: object,
     feedback: TransitionFeedback,
-    fallback_action: dict[str, object],
 ) -> None:
-    """Store the compact movement outcome visible to the next observation."""
-    memory.record_trajectory(
-        step=step,
-        stage=stage,
-        start_position=start_position,
-        end_position=end_position,
-        requested_action=feedback.requested_action or fallback_action,
-        applied_action=feedback.applied_action,
-        validator_decision=feedback.validator_decision or "unknown",
-    )
+    """Store wall evidence only after a workspace-boundary clip is experienced."""
+    if feedback.validator_decision != "clip":
+        return
+    contact = getattr(validation_result, "workspace_boundary_contact", None)
+    if not isinstance(contact, tuple | list) or len(contact) != 2:
+        return
+    x, y = contact
+    if (
+        isinstance(x, bool)
+        or isinstance(y, bool)
+        or not isinstance(x, int | float)
+        or not isinstance(y, int | float)
+    ):
+        return
+    memory.mark_wall_contact((float(x), float(y)))
 
 
 def _get_dict_section(observation: dict[str, object], key: str) -> dict[str, object]:
@@ -357,6 +404,14 @@ def _get_dict_section(observation: dict[str, object], key: str) -> dict[str, obj
     if not isinstance(value, dict):
         raise ValueError(f"Observation field {key!r} must be a dictionary.")
     return cast(dict[str, object], value)
+
+
+def _get_numeric_field(data: dict[str, object], key: str) -> float:
+    """Return a numeric field from a dictionary section."""
+    value = data.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"Expected {key!r} to be numeric.")
+    return float(value)
 
 
 def parse_args() -> argparse.Namespace:
@@ -377,7 +432,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
+def _run_selected_mode() -> None:
     """Run the selected harness mode."""
     args = parse_args()
 
@@ -395,6 +450,16 @@ def main() -> None:
         run_agent(seed=args.seed)
     else:
         run_replay()
+
+
+def main() -> None:
+    """Run the harness while tracking terminal output to disk."""
+    with track_terminal_output():
+        try:
+            _run_selected_mode()
+        except Exception:
+            traceback.print_exc()
+            raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
