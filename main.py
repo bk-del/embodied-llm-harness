@@ -12,6 +12,7 @@ from env.observation import TransitionFeedback, build_observation
 from env.stages import is_terminal_stage, update_stage
 from env.validator import validate_action
 from env.world import World
+from strategies.navigation import STRATEGIES, Navigation
 from tracking_logger import track_terminal_output
 
 if TYPE_CHECKING:
@@ -66,58 +67,81 @@ def run_manual(seed: int | None = None) -> None:
         renderer.close()
 
 
-def run_agent(seed: int | None = None) -> None:
-    """Run the LLM agent control loop with live rendering."""
+def run_agent(
+    seed: int | None = None,
+    strategy: str = "assisted_polar",
+    *,
+    headless: bool = False,
+    model: str | None = None,
+    max_calls: int | None = None,
+) -> dict[str, object]:
+    """Run one episode, sharing execution and sensing across all strategies."""
     from agent.llm_agent import LLMAgent
-    from ui.renderer import WorldRenderer
 
     world = World(seed=seed)
     memory = EpisodeMemory()
-    transition_feedback: TransitionFeedback | None = None
-    renderer = WorldRenderer()
-    agent = LLMAgent()
-    consecutive_agent_errors = 0
+    origin = memory.ensure_waypoint(world.get_end_effector_position())
+    nav = Navigation(strategy)
+    agent = LLMAgent(model=model)
+    feedback = None
+    calls = rejected = clipped = errors = consecutive = 0
+    renderer = None
+    if not headless:
+        from ui.renderer import WorldRenderer
 
-    memory.ensure_waypoint(world.get_end_effector_position())
+        renderer = WorldRenderer()
     update_stage(world, memory)
-
-    renderer.render(world, memory)
-
     try:
         while True:
-            observation = build_observation(world, memory, transition_feedback)
-            _print_manual_state(observation, world, memory)
-
-            current_stage = world.state.stage
-            if is_terminal_stage(current_stage):
-                print(f"Final stage: {current_stage}")
+            if renderer:
+                renderer.render(world, memory)
+            obs = build_observation(world, memory, feedback)
+            if not headless:
+                _print_manual_state(obs, world, memory)
+            status = world.state.stage
+            if is_terminal_stage(status):
+                if not headless:
+                    print(f"Final stage: {status}")
                 break
-
-            decision = agent.choose_action(observation)
-            _print_agent_decision(decision)
-
-            if decision.error is not None:
-                consecutive_agent_errors += 1
-                if decision.raw_response is None:
-                    print("Stopping agent mode because the model call could not run.")
+            if max_calls is not None and calls >= max_calls:
+                status = "call_limit"
+                break
+            nav.integrate(
+                memory.state.explored_positions, memory.state.learned_wall_contacts, origin
+            )
+            agent.call_limit = min(3, max_calls - calls) if max_calls is not None else 3
+            decision = agent.choose_action(nav.observe(obs), nav)
+            calls += agent.calls
+            if not headless:
+                _print_agent_decision(decision)
+            if decision.error:
+                errors += 1
+                consecutive += 1
+                if decision.raw_response is None or consecutive >= 3:
+                    status = "agent_error"
                     break
-                if consecutive_agent_errors >= 3:
-                    print("Stopping agent mode after 3 consecutive agent errors.")
-                    break
+                if strategy != "assisted_polar":
+                    continue
             else:
-                consecutive_agent_errors = 0
-
-            action = decision.action
-            validation_result = validate_action(world, action)
-            transition_feedback = execute_action(world, validation_result)
-            _record_move_memory_update(memory, world, transition_feedback)
-
+                consecutive = 0
+            feedback = execute_action(world, validate_action(world, decision.action))
+            rejected += feedback.validator_decision == "reject"
+            clipped += feedback.validator_decision == "clip"
+            _record_move_memory_update(memory, world, feedback)
             update_stage(world, memory)
-
-            renderer.render(world, memory)
-
     finally:
-        renderer.close()
+        if renderer:
+            renderer.close()
+    return dict(
+        strategy=strategy,
+        seed=seed,
+        status=status,
+        steps=world.state.step_count,
+        rejected=rejected,
+        clipped=clipped,
+        calls=calls,
+        errors=errors,
+    )
 
 
 def run_replay() -> None:
@@ -128,8 +152,7 @@ def run_replay() -> None:
 def _prompt_manual_action() -> dict[str, object] | None:
     """Read and parse one manual command."""
     raw_command = input(
-        "Enter action "
-        "(move <dx> <dy> | open | close | orient | help | quit): "
+        "Enter action (move <dx> <dy> | open | close | orient | help | quit): "
     ).strip()
 
     if not raw_command:
@@ -556,7 +579,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional random seed for deterministic world placement.",
     )
-    return parser.parse_args()
+    parser.add_argument("--strategy", choices=STRATEGIES, default="assisted_polar")
+    parser.add_argument("--headless", action="store_true")
+    args = parser.parse_args()
+    if args.mode != "agent" and (args.headless or args.strategy != "assisted_polar"):
+        parser.error("Navigation options require --mode agent")
+    return args
 
 
 def _run_selected_mode() -> None:
@@ -574,7 +602,8 @@ def _run_selected_mode() -> None:
     if args.mode == "manual":
         run_manual(seed=args.seed)
     elif args.mode == "agent":
-        run_agent(seed=args.seed)
+        result = run_agent(seed=args.seed, strategy=args.strategy, headless=args.headless)
+        print(result)
     else:
         run_replay()
 

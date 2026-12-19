@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from openai import OpenAI
 
 from agent.parser import parse_agent_response
 from agent.prompts import build_agent_prompt
+from strategies.navigation import Navigation, navigation_prompt
 from tracking_logger import log_prompt, log_prompt_output
 
 DEFAULT_MODEL = "gpt-5.4-mini"
@@ -32,13 +34,34 @@ class LLMAgent:
     def __init__(self, model: str | None = None, api_key: str | None = None) -> None:
         self.model = model
         self.api_key = api_key
+        self.call_limit = 3
 
-    def choose_action(self, observation: dict[str, object]) -> AgentDecision:
+    def choose_action(
+        self, observation: dict[str, object], navigation: Navigation | None = None
+    ) -> AgentDecision:
+        self.calls = 0
+        while True:
+            self.calls += 1
+            decision = self._request(observation, navigation)
+            if isinstance(decision, AgentDecision):
+                return decision
+            assert navigation is not None
+            queries = observation["queries"]
+            assert isinstance(queries, list)
+            queries.append({"request": decision, "result": navigation.query(decision)})
+
+    def _request(
+        self, observation: dict[str, object], navigation: Navigation | None
+    ) -> AgentDecision | dict[str, object]:
         """Build a prompt, call the model, and return a parsed action."""
         load_dotenv()
 
         model = self.model or os.getenv("OPENAI_MODEL") or DEFAULT_MODEL
-        prompt = build_agent_prompt(observation)
+        prompt = (
+            build_agent_prompt(observation)
+            if navigation is None or navigation.name == "assisted_polar"
+            else navigation_prompt(observation, allow_queries=self.calls < self.call_limit)
+        )
         prompt_id = log_prompt(model=model, prompt=prompt, observation=observation)
 
         api_key = self.api_key or os.getenv("OPENAI_API_KEY")
@@ -68,6 +91,22 @@ class LLMAgent:
             decision = _fallback(observation, "OpenAI response did not include text output.")
             _log_decision(prompt_id=prompt_id, model=model, decision=decision)
             return decision
+
+        if navigation and navigation.name == "tool_agent" and self.calls < self.call_limit:
+            try:
+                request = json.loads(raw_response)
+            except ValueError:
+                request = None
+            if isinstance(request, dict) and "tool" in request and "action" not in request:
+                log_prompt_output(
+                    prompt_id=prompt_id,
+                    model=model,
+                    raw_response=raw_response,
+                    thought=None,
+                    action=None,
+                    error=None,
+                )
+                return request
 
         parsed = parse_agent_response(raw_response)
         if not parsed.ok or parsed.action is None:
