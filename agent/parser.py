@@ -10,22 +10,9 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTAL
 
 ALLOWED_ACTION_TYPES = {
     "move",
-    "scan",
     "open_gripper",
     "close_gripper",
     "orient_gripper",
-    "hold",
-}
-
-SCAN_DIRECTIONS = {
-    "up",
-    "down",
-    "left",
-    "right",
-    "up_left",
-    "up_right",
-    "down_left",
-    "down_right",
 }
 
 
@@ -109,8 +96,6 @@ def _validate_action(action: dict[object, object]) -> str | None:
 
     if action_type == "move":
         return _validate_move(action)
-    if action_type == "scan":
-        return _validate_scan(action)
     if len(action) != 1:
         return f"Action {action_type!r} does not accept extra fields."
     return None
@@ -126,19 +111,6 @@ def _validate_move(action: dict[object, object]) -> str | None:
             return f"Move field {field!r} must be numeric."
         if not math.isfinite(float(value)):
             return f"Move field {field!r} must be finite."
-
-    return None
-
-
-def _validate_scan(action: dict[object, object]) -> str | None:
-    if set(action) != {"type", "direction"}:
-        return "Scan action must include only 'type' and 'direction'."
-
-    direction = action.get("direction")
-    if not isinstance(direction, str):
-        return "Scan field 'direction' must be a string."
-    if direction not in SCAN_DIRECTIONS:
-        return f"Unsupported scan direction: {direction!r}."
 
     return None
 

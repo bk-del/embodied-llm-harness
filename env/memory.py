@@ -9,7 +9,7 @@ from env.kinematics import distance
 
 Point2D = tuple[float, float]
 
-SCAN_DIRECTIONS: tuple[str, ...] = (
+MOVEMENT_DIRECTIONS: tuple[str, ...] = (
     "up",
     "down",
     "left",
@@ -19,6 +19,17 @@ SCAN_DIRECTIONS: tuple[str, ...] = (
     "down_left",
     "down_right",
 )
+_DIAGONAL_COMPONENT = 2.0**-0.5
+MOVEMENT_DIRECTION_DELTAS: dict[str, Point2D] = {
+    "up": (0.0, 1.0),
+    "down": (0.0, -1.0),
+    "left": (-1.0, 0.0),
+    "right": (1.0, 0.0),
+    "up_left": (-_DIAGONAL_COMPONENT, _DIAGONAL_COMPONENT),
+    "up_right": (_DIAGONAL_COMPONENT, _DIAGONAL_COMPONENT),
+    "down_left": (-_DIAGONAL_COMPONENT, -_DIAGONAL_COMPONENT),
+    "down_right": (_DIAGONAL_COMPONENT, -_DIAGONAL_COMPONENT),
+}
 
 _POSITION_EPSILON = 1e-6
 _POLAR_STATE_EXPLORED = "explored"
@@ -53,16 +64,19 @@ class EpisodeMemory:
     def __init__(self) -> None:
         """Initialize empty episode memory."""
         self.state = self._build_initial_state()
+        self._cached_polar_occupancy: dict[str, object] | None = None
 
     def reset(self) -> None:
         """Clear all stored memory for a new episode."""
         self.state = self._build_initial_state()
+        self._invalidate_polar_occupancy_cache()
 
     def ensure_waypoint(self, position: Point2D) -> Point2D:
         """Set the fixed episode waypoint from the first observed end-effector position."""
         point = self._coerce_point(position)
         if self.state.waypoint is None:
             self.state.waypoint = point
+            self._invalidate_polar_occupancy_cache()
         assert self.state.waypoint is not None
         return self.state.waypoint
 
@@ -103,18 +117,20 @@ class EpisodeMemory:
             or distance(self.state.explored_positions[-1], point) > _POSITION_EPSILON
         ):
             self.state.explored_positions.append(point)
+            self._invalidate_polar_occupancy_cache()
             return True
 
         return False
 
     def mark_wall_contact(self, position: Point2D) -> bool:
-        """Record a workspace wall contact point earned through clipped execution."""
+        """Record a workspace wall contact point inferred from sensor evidence."""
         point = self._coerce_point(position)
         self.ensure_waypoint(point)
         for contact in self.state.learned_wall_contacts:
             if distance(contact, point) <= _POSITION_EPSILON:
                 return False
         self.state.learned_wall_contacts.append(point)
+        self._invalidate_polar_occupancy_cache()
         return True
 
     def to_observation_dict(self, current_position: Point2D) -> dict[str, object]:
@@ -141,8 +157,10 @@ class EpisodeMemory:
                     current_point,
                 ),
             },
-            "search_memory": self._build_polar_occupancy_observation(
+            "search_memory": self._get_polar_occupancy_observation(waypoint=waypoint),
+            "learned_wall_directions": self._learned_wall_directions_for_observation(
                 waypoint=waypoint,
+                current_position=current_point,
             ),
         }
 
@@ -150,9 +168,16 @@ class EpisodeMemory:
         """Return sensed end-effector positions for human-facing rendering."""
         return list(self.state.explored_positions)
 
+    def get_learned_wall_contacts(self) -> list[Point2D]:
+        """Return learned wall contact points for human-facing rendering."""
+        return list(self.state.learned_wall_contacts)
+
     def _build_initial_state(self) -> MemoryState:
         """Build the initial memory state for a new episode."""
         return MemoryState()
+
+    def _invalidate_polar_occupancy_cache(self) -> None:
+        self._cached_polar_occupancy = None
 
     def _choose_better_estimate(
         self,
@@ -212,9 +237,11 @@ class EpisodeMemory:
 
         Each polar cell is sampled in world space. A cell is marked explored only when
         enough sample points fall inside the union of actual sensor footprints recorded
-        in explored_positions; otherwise it stays unknown or partially_explored. This
-        intentionally replaces the old radial-max boundary representation, so a farther
-        explored sample never fills unknown interior space along the same angle.
+        in explored_positions; otherwise it stays unknown or partially_explored.
+        Coverage intentionally does not use true workspace bounds; boundary knowledge is
+        exposed only through learned wall contacts. This also replaces the old radial-max
+        boundary representation, so a farther explored sample never fills unknown
+        interior space along the same angle.
         """
         angle_bins = CONFIG.polar_occupancy_angle_bins
         if angle_bins <= 0:
@@ -280,9 +307,7 @@ class EpisodeMemory:
         if waypoint is None:
             return []
 
-        search_memory = self._build_polar_occupancy_observation(
-            waypoint=waypoint,
-        )
+        search_memory = self._get_polar_occupancy_observation(waypoint=waypoint)
         bins = search_memory["bins"]
         radial_edges = CONFIG.polar_occupancy_radial_band_edges
         if not isinstance(bins, list):
@@ -311,6 +336,17 @@ class EpisodeMemory:
                 )
         return cells
 
+    def _get_polar_occupancy_observation(
+        self,
+        *,
+        waypoint: Point2D,
+    ) -> dict[str, object]:
+        if self._cached_polar_occupancy is None:
+            self._cached_polar_occupancy = self._build_polar_occupancy_observation(
+                waypoint=waypoint,
+            )
+        return self._cached_polar_occupancy
+
     def _classify_polar_cell(
         self,
         *,
@@ -322,7 +358,7 @@ class EpisodeMemory:
     ) -> dict[str, object]:
         """Classify one polar cell from sensed coverage and learned wall contacts."""
         covered_samples = 0
-        in_workspace_samples = 0
+        total_samples = 0
         radial_samples = CONFIG.polar_occupancy_radial_samples
         angular_samples = CONFIG.polar_occupancy_angular_samples
         if radial_samples <= 0 or angular_samples <= 0:
@@ -342,22 +378,17 @@ class EpisodeMemory:
                     angle_deg,
                     radius,
                 )
-                if not self._is_inside_workspace(sample_point):
-                    continue
-                in_workspace_samples += 1
+                total_samples += 1
                 if self._is_known_from_experience(sample_point):
                     covered_samples += 1
 
-        if in_workspace_samples == 0:
-            coverage = _POLAR_STATE_UNKNOWN
+        covered_fraction = covered_samples / total_samples
+        if covered_fraction >= CONFIG.polar_occupancy_explored_threshold:
+            coverage = _POLAR_STATE_EXPLORED
+        elif covered_fraction >= CONFIG.polar_occupancy_partial_threshold:
+            coverage = _POLAR_STATE_PARTIAL
         else:
-            covered_fraction = covered_samples / in_workspace_samples
-            if covered_fraction >= CONFIG.polar_occupancy_explored_threshold:
-                coverage = _POLAR_STATE_EXPLORED
-            elif covered_fraction >= CONFIG.polar_occupancy_partial_threshold:
-                coverage = _POLAR_STATE_PARTIAL
-            else:
-                coverage = _POLAR_STATE_UNKNOWN
+            coverage = _POLAR_STATE_UNKNOWN
 
         wall_contact = self._has_learned_wall_contact_in_cell(
             waypoint=waypoint,
@@ -392,6 +423,72 @@ class EpisodeMemory:
                 return True
         return False
 
+    def _learned_wall_directions_for_observation(
+        self,
+        *,
+        waypoint: Point2D,
+        current_position: Point2D,
+    ) -> list[dict[str, object]]:
+        directions: dict[str, dict[str, object]] = {}
+        for contact in self.state.learned_wall_contacts:
+            direction = self._nearest_movement_direction(current_position, contact)
+            if direction is None:
+                continue
+            distance_from_current = distance(contact, current_position)
+            current_entry = directions.get(direction)
+            if current_entry is not None and (
+                self._require_float(current_entry, "distance_from_current")
+                <= distance_from_current
+            ):
+                continue
+            directions[direction] = {
+                "direction": direction,
+                "wall_type": _WALL_TYPE_WORKSPACE,
+                "relative_to_waypoint": self._relative_point_dict(contact, waypoint),
+                "relative_to_current_pose": self._relative_point_dict(
+                    contact,
+                    current_position,
+                ),
+                "distance_from_current": self._rounded_distance(distance_from_current),
+                "bearing_from_current_deg": self._bearing_deg_or_none(
+                    contact,
+                    current_position,
+                ),
+            }
+
+        return [
+            directions[direction]
+            for direction in MOVEMENT_DIRECTIONS
+            if direction in directions
+        ]
+
+    def _nearest_movement_direction(
+        self,
+        origin: Point2D,
+        target: Point2D,
+    ) -> str | None:
+        vector = (target[0] - origin[0], target[1] - origin[1])
+        magnitude = (vector[0] * vector[0] + vector[1] * vector[1]) ** 0.5
+        if magnitude <= _POSITION_EPSILON:
+            if abs(target[0] - CONFIG.workspace_width) <= _POSITION_EPSILON:
+                return "right"
+            if abs(target[0]) <= _POSITION_EPSILON:
+                return "left"
+            if abs(target[1] - CONFIG.workspace_height) <= _POSITION_EPSILON:
+                return "up"
+            if abs(target[1]) <= _POSITION_EPSILON:
+                return "down"
+            return None
+
+        return max(
+            MOVEMENT_DIRECTION_DELTAS,
+            key=lambda direction: (
+                vector[0] * MOVEMENT_DIRECTION_DELTAS[direction][0]
+                + vector[1] * MOVEMENT_DIRECTION_DELTAS[direction][1]
+            )
+            / magnitude,
+        )
+
     def _is_known_from_experience(self, point: Point2D) -> bool:
         sensor_radius_sq = CONFIG.sensor_radius * CONFIG.sensor_radius
         for explored_position in self.state.explored_positions:
@@ -400,12 +497,6 @@ class EpisodeMemory:
             if dx * dx + dy * dy <= sensor_radius_sq:
                 return True
         return False
-
-    def _is_inside_workspace(self, point: Point2D) -> bool:
-        return (
-            0.0 <= point[0] <= CONFIG.workspace_width
-            and 0.0 <= point[1] <= CONFIG.workspace_height
-        )
 
     def _point_from_relative_polar(
         self,

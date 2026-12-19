@@ -250,6 +250,28 @@ class WorldRenderer:
                 )
             )
 
+        for contact in memory.get_learned_wall_contacts():
+            self.ax.scatter(
+                [contact[0]],
+                [contact[1]],
+                s=80,
+                marker="X",
+                color="#dc2626",
+                edgecolor="#7f1d1d",
+                linewidth=0.8,
+                zorder=6,
+            )
+            self.ax.text(
+                contact[0],
+                contact[1] + 0.025,
+                "Wall",
+                ha="center",
+                va="bottom",
+                fontsize=8,
+                color="#dc2626",
+                zorder=6,
+            )
+
     def _draw_gripper(
         self,
         wrist_position: tuple[float, float],

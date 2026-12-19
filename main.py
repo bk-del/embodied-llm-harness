@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import argparse
 import traceback
+from math import ceil, hypot, isclose
 from typing import TYPE_CHECKING, cast
 
 from config import CONFIG
 from env.executor import execute_action
 from env.memory import EntityEstimate, EpisodeMemory
-from env.observation import TransitionFeedback, build_observation, collect_local_detections
+from env.observation import TransitionFeedback, build_observation
 from env.stages import is_terminal_stage, update_stage
 from env.validator import validate_action
 from env.world import World
@@ -26,8 +27,7 @@ def run_manual(seed: int | None = None) -> None:
     transition_feedback: TransitionFeedback | None = None
     renderer = WorldRenderer()
 
-    memory.mark_position_explored(world.get_end_effector_position())
-    memory.update_from_detections(collect_local_detections(world))
+    memory.ensure_waypoint(world.get_end_effector_position())
     update_stage(world, memory)
 
     renderer.render(world, memory)
@@ -55,15 +55,9 @@ def run_manual(seed: int | None = None) -> None:
                 break
 
             validation_result = validate_action(world, action)
-            transition_feedback = execute_action(
-                world,
-                validation_result,
-                on_motion_step=lambda: renderer.render(world, memory),
-            )
-            _record_learned_wall_contact(memory, validation_result, transition_feedback)
+            transition_feedback = execute_action(world, validation_result)
+            _record_move_memory_update(memory, world, transition_feedback)
 
-            memory.mark_position_explored(world.get_end_effector_position())
-            memory.update_from_detections(collect_local_detections(world))
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -84,8 +78,7 @@ def run_agent(seed: int | None = None) -> None:
     agent = LLMAgent()
     consecutive_agent_errors = 0
 
-    memory.mark_position_explored(world.get_end_effector_position())
-    memory.update_from_detections(collect_local_detections(world))
+    memory.ensure_waypoint(world.get_end_effector_position())
     update_stage(world, memory)
 
     renderer.render(world, memory)
@@ -116,15 +109,9 @@ def run_agent(seed: int | None = None) -> None:
 
             action = decision.action
             validation_result = validate_action(world, action)
-            transition_feedback = execute_action(
-                world,
-                validation_result,
-                on_motion_step=lambda: renderer.render(world, memory),
-            )
-            _record_learned_wall_contact(memory, validation_result, transition_feedback)
+            transition_feedback = execute_action(world, validation_result)
+            _record_move_memory_update(memory, world, transition_feedback)
 
-            memory.mark_position_explored(world.get_end_effector_position())
-            memory.update_from_detections(collect_local_detections(world))
             update_stage(world, memory)
 
             renderer.render(world, memory)
@@ -142,7 +129,7 @@ def _prompt_manual_action() -> dict[str, object] | None:
     """Read and parse one manual command."""
     raw_command = input(
         "Enter action "
-        "(move <dx> <dy> | scan <direction> | open | close | orient | hold | help | quit): "
+        "(move <dx> <dy> | open | close | orient | help | quit): "
     ).strip()
 
     if not raw_command:
@@ -154,8 +141,6 @@ def _prompt_manual_action() -> dict[str, object] | None:
     if lowered == "help":
         _print_manual_help()
         raise ValueError("Help shown.")
-    if lowered == "hold":
-        return {"type": "hold"}
     if lowered == "open":
         return {"type": "open_gripper"}
     if lowered == "close":
@@ -176,11 +161,6 @@ def _prompt_manual_action() -> dict[str, object] | None:
             raise ValueError("Move command requires numeric dx and dy.") from exc
         return {"type": "move", "dx": dx, "dy": dy}
 
-    if command == "scan":
-        if len(parts) != 2:
-            raise ValueError("Scan command must be: scan <direction>")
-        return {"type": "scan", "direction": parts[1].lower()}
-
     raise ValueError(f"Unknown command: {parts[0]!r}")
 
 
@@ -188,14 +168,10 @@ def _print_manual_help() -> None:
     """Print the manual command help."""
     print("Commands:")
     print("  move <dx> <dy>")
-    print("  scan <direction>")
     print("  open")
     print("  close")
     print("  orient")
-    print("  hold")
     print("  quit")
-    print("Valid scan directions:")
-    print("  up, down, left, right, up_left, up_right, down_left, down_right")
 
 
 def _print_agent_decision(decision: AgentDecision) -> None:
@@ -239,7 +215,6 @@ def _print_manual_state(
     current_relative_dx = _get_numeric_field(current_relative_position, "dx")
     current_relative_dy = _get_numeric_field(current_relative_position, "dy")
     action_types = available_actions.get("action_types")
-    scan_directions = available_actions.get("scan_directions")
 
     print()
     print(f"Step: {step} | Remaining: {step_budget_remaining} | Stage: {stage}")
@@ -290,8 +265,6 @@ def _print_manual_state(
         f"transport: {recommended_actions['transport_green_zone_move']}"
     )
     search_counts = _count_search_memory_states(search_memory)
-    if not isinstance(scan_directions, list):
-        raise ValueError("Expected available_actions.scan_directions to be a list.")
     if not isinstance(action_types, list):
         raise ValueError("Expected available_actions.action_types to be a list.")
     print(
@@ -302,8 +275,7 @@ def _print_manual_state(
         f"partial {search_counts['partially_explored']} | "
         f"unknown {search_counts['unknown']} | "
         f"wall cells {search_counts['wall_contact']} | "
-        f"actions: {', '.join(str(action_type) for action_type in action_types)} | "
-        f"scans: {', '.join(str(direction) for direction in scan_directions)}"
+        f"actions: {', '.join(str(action_type) for action_type in action_types)}"
     )
     print(f"Last feedback: {validator_decision} | {validator_reason}")
 
@@ -376,26 +348,181 @@ def _count_search_memory_states(search_memory: dict[str, object]) -> dict[str, i
     return counts
 
 
-def _record_learned_wall_contact(
+def _record_move_memory_update(
     memory: EpisodeMemory,
-    validation_result: object,
+    world: World,
     feedback: TransitionFeedback,
 ) -> None:
-    """Store wall evidence only after a workspace-boundary clip is experienced."""
-    if feedback.validator_decision != "clip":
+    """Update map memory from the region sensed by an executed move action."""
+    applied_action = feedback.applied_action
+    if not isinstance(applied_action, dict) or applied_action.get("type") != "move":
         return
-    contact = getattr(validation_result, "workspace_boundary_contact", None)
-    if not isinstance(contact, tuple | list) or len(contact) != 2:
+    dx = _get_action_numeric_delta(applied_action, "dx")
+    dy = _get_action_numeric_delta(applied_action, "dy")
+    if dx is None or dy is None:
         return
-    x, y = contact
-    if (
-        isinstance(x, bool)
-        or isinstance(y, bool)
-        or not isinstance(x, int | float)
-        or not isinstance(y, int | float)
-    ):
-        return
-    memory.mark_wall_contact((float(x), float(y)))
+
+    move_end = world.get_end_effector_position()
+    move_start = (move_end[0] - dx, move_end[1] - dy)
+    sensor_centers = _movement_sensor_centers(move_start, move_end)
+    for sensor_center in sensor_centers:
+        memory.mark_position_explored(sensor_center)
+
+    memory.update_from_detections(_collect_movement_detections(world, sensor_centers))
+    for contact in _movement_workspace_boundary_contacts_for_path(move_start, move_end):
+        memory.mark_wall_contact(contact)
+
+
+def _get_action_numeric_delta(action: dict[str, object], key: str) -> float | None:
+    value = action.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def _movement_sensor_centers(
+    start: tuple[float, float],
+    end: tuple[float, float],
+) -> list[tuple[float, float]]:
+    """Sample sensor centers along the executed movement sweep."""
+    dx = end[0] - start[0]
+    dy = end[1] - start[1]
+    sweep_distance = hypot(dx, dy)
+    if sweep_distance == 0.0:
+        return [end]
+
+    step = max(CONFIG.motion_substep_delta, 1e-9)
+    sample_count = max(1, ceil(sweep_distance / step))
+    return [
+        (
+            start[0] + dx * index / sample_count,
+            start[1] + dy * index / sample_count,
+        )
+        for index in range(sample_count + 1)
+    ]
+
+
+def _collect_movement_detections(
+    world: World,
+    sensor_centers: list[tuple[float, float]],
+) -> list[dict[str, object]]:
+    candidates = [
+        ("object", world.state.object_position),
+        ("green_zone", world.state.green_zone.center),
+    ]
+    detections_by_type: dict[str, dict[str, object]] = {}
+
+    for sensor_center in sensor_centers:
+        for entity_type, position in candidates:
+            entity_distance = hypot(
+                position[0] - sensor_center[0],
+                position[1] - sensor_center[1],
+            )
+            if entity_distance > CONFIG.sensor_radius:
+                continue
+            confidence = _movement_detection_confidence(entity_distance)
+            current_detection = detections_by_type.get(entity_type)
+            if current_detection is not None:
+                current_confidence = current_detection.get("confidence")
+                if (
+                    not isinstance(current_confidence, bool)
+                    and isinstance(current_confidence, int | float)
+                    and float(current_confidence) >= confidence
+                ):
+                    continue
+            detections_by_type[entity_type] = {
+                "type": entity_type,
+                "position": position,
+                "distance": round(entity_distance, 4),
+                "confidence": confidence,
+            }
+
+    return list(detections_by_type.values())
+
+
+def _movement_detection_confidence(entity_distance: float) -> float:
+    norm_distance = min(entity_distance / CONFIG.sensor_radius, 1.0)
+    return round(1.0 - 0.4 * norm_distance, 3)
+
+
+def _movement_workspace_boundary_contacts(
+    sensor_center: tuple[float, float],
+) -> list[tuple[float, float]]:
+    """Return workspace wall points reached by the movement sensor footprint."""
+    return _movement_workspace_boundary_contacts_for_path(sensor_center, sensor_center)
+
+
+def _movement_workspace_boundary_contacts_for_path(
+    start: tuple[float, float],
+    end: tuple[float, float],
+) -> list[tuple[float, float]]:
+    """Return boundary points reached anywhere along a movement sensor sweep."""
+    contacts_with_time: list[tuple[float, tuple[float, float]]] = []
+    sx, sy = start
+    ex, ey = end
+    dx = ex - sx
+    dy = ey - sy
+    sensor_radius = CONFIG.sensor_radius
+
+    def add_contact(time: float, contact: tuple[float, float]) -> None:
+        if 0.0 <= time <= 1.0:
+            contacts_with_time.append(
+                (
+                    time,
+                    (
+                        _clamp(contact[0], 0.0, CONFIG.workspace_width),
+                        _clamp(contact[1], 0.0, CONFIG.workspace_height),
+                    ),
+                )
+            )
+
+    if sx <= sensor_radius:
+        add_contact(0.0, (0.0, sy))
+    elif dx < 0.0:
+        time = (sensor_radius - sx) / dx
+        add_contact(time, (0.0, sy + dy * time))
+
+    right_threshold = CONFIG.workspace_width - sensor_radius
+    if sx >= right_threshold:
+        add_contact(0.0, (CONFIG.workspace_width, sy))
+    elif dx > 0.0:
+        time = (right_threshold - sx) / dx
+        add_contact(time, (CONFIG.workspace_width, sy + dy * time))
+
+    if sy <= sensor_radius:
+        add_contact(0.0, (sx, 0.0))
+    elif dy < 0.0:
+        time = (sensor_radius - sy) / dy
+        add_contact(time, (sx + dx * time, 0.0))
+
+    top_threshold = CONFIG.workspace_height - sensor_radius
+    if sy >= top_threshold:
+        add_contact(0.0, (sx, CONFIG.workspace_height))
+    elif dy > 0.0:
+        time = (top_threshold - sy) / dy
+        add_contact(time, (sx + dx * time, CONFIG.workspace_height))
+
+    contacts_with_time.sort(key=lambda item: item[0])
+    return _dedupe_contacts([contact for _, contact in contacts_with_time])
+
+
+def _dedupe_contacts(
+    contacts: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
+    unique_contacts: list[tuple[float, float]] = []
+    for contact in contacts:
+        if any(
+            isclose(contact[0], existing[0], abs_tol=1e-9)
+            and isclose(contact[1], existing[1], abs_tol=1e-9)
+            for existing in unique_contacts
+        ):
+            continue
+        unique_contacts.append(contact)
+    return unique_contacts
+
+
+def _clamp(value: float, lower: float, upper: float) -> float:
+    return max(lower, min(value, upper))
 
 
 def _get_dict_section(observation: dict[str, object], key: str) -> dict[str, object]:

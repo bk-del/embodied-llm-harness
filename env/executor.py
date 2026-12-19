@@ -41,7 +41,7 @@ def execute_action(
         )
 
     action_type = applied_action.get("type")
-    if action_type == "move" or action_type == "scan":
+    if action_type == "move":
         feedback = _execute_move_like_action(
             world,
             validation_result,
@@ -54,8 +54,6 @@ def execute_action(
         feedback = _execute_close_gripper_action(world, validation_result)
     elif action_type == "orient_gripper":
         feedback = _execute_orient_gripper_action(world, validation_result, on_motion_step)
-    elif action_type == "hold":
-        feedback = _build_feedback(validation_result)
     else:
         feedback = _build_feedback(
             ValidationResult(
@@ -76,7 +74,7 @@ def _execute_move_like_action(
     applied_action: dict[str, object],
     on_motion_step: MotionStepCallback | None,
 ) -> TransitionFeedback:
-    """Execute a validated move or scan action through IK."""
+    """Execute a validated Cartesian move action through IK."""
     dx = applied_action.get("dx")
     dy = applied_action.get("dy")
     if isinstance(dx, bool) or not isinstance(dx, int | float):

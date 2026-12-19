@@ -30,7 +30,6 @@ class Config:
 
     step_budget: int = 150
     max_move_delta: float = 0.08
-    scan_step: float = 0.08
     motion_substep_delta: float = 0.01
     render_pause_seconds: float = 0.02
     ik_max_iterations: int = 60
@@ -57,7 +56,6 @@ class Config:
     polar_occupancy_partial_threshold: float = 0.2
     polar_occupancy_radial_samples: int = 3
     polar_occupancy_angular_samples: int = 3
-    scan_exhaustion_progress_fraction: float = 0.25
     memory_confidence_threshold: float = 0.7
 
 

@@ -6,11 +6,9 @@ from textwrap import dedent
 
 _ACTION_SCHEMA_BY_TYPE: Mapping[str, str] = {
     "move": '{"type": "move", "dx": float, "dy": float}',
-    "scan": '{"type": "scan", "direction": "<available_scan_direction>"}',
     "open_gripper": '{"type": "open_gripper"}',
     "close_gripper": '{"type": "close_gripper"}',
     "orient_gripper": '{"type": "orient_gripper"}',
-    "hold": '{"type": "hold"}',
 }
 
 
@@ -19,7 +17,7 @@ def build_agent_prompt(observation: dict[str, object]) -> str:
 
     Expected LLM-facing observation:
     - relative_state.current_position is always present
-    - blocked_directions contains directions currently impossible from this pose
+    - learned_wall_directions contains movement directions where sensing found a wall
     - search_memory is compact
     - feedback contains only last-step outcome summary
     """
@@ -28,57 +26,76 @@ def build_agent_prompt(observation: dict[str, object]) -> str:
 
     available_actions = _get_dict(prompt_observation, "available_actions")
     action_types = _get_string_list(available_actions, "action_types")
-    scan_directions = _get_optional_string_list(available_actions, "scan_directions")
-    blocked_directions = _get_optional_string_list(prompt_observation, "blocked_directions")
+    learned_wall_directions = _get_optional_wall_directions(
+        prompt_observation,
+        "learned_wall_directions",
+    )
 
     action_schema_text = _build_action_schema_text(action_types)
     stage_guidance = _build_stage_guidance(prompt_observation, action_types)
 
-    blocked_text = (
-        f"- blocked_directions: {json.dumps(blocked_directions)}\n"
-        "- Directions listed in blocked_directions are currently impossible from this pose.\n"
-        "- Do not choose a blocked direction for move or scan.\n"
-        "- If a direction was rejected for outside arm reach, do not choose it again until the pose changes."
-        if blocked_directions
-        else "- There are no explicitly blocked directions in this observation."
+    wall_text = (
+        f"- learned_wall_directions: {json.dumps(learned_wall_directions)}\n"
+        "- These directions contain walls discovered by movement sensor evidence.\n"
+        "- Do not keep moving farther through a learned wall direction."
+        if learned_wall_directions
+        else "- No wall directions have been learned from movement evidence yet."
     )
-
-    scan_direction_text = json.dumps(scan_directions) if scan_directions else "[]"
 
     return dedent(
         f"""
         You are the high-level planner for a fixed-base 2D robot arm.
 
         Mission:
-        Find the object and the green drop zone. Pick up the object and place it inside the green zone.
+        Find the object and the green drop zone. Pick up the object and place it
+        inside the green zone.
 
         Use only the observation below.
         Do not invent hidden object or zone locations.
         Output exactly one valid next action.
 
         Position:
-        - relative_state.current_position.dx and dy are your position relative to the fixed waypoint.
+        - relative_state.current_position.dx and dy are your position relative to
+          the fixed waypoint.
         - If a known target has relative_to_current_pose, use that for movement.
+        - Your sensor/search footprint is a circle centered on the current end
+          effector position with radius constraints.sensor_radius. After every
+          executed move, the swept sensor footprint updates search memory and
+          can discover the object, green zone, or workspace walls.
 
         Search memory:
         - search_memory is waypoint-centered searched-space memory.
-        - Each band is one of: explored, partially_explored, unknown.
-        - Prefer actions that help observe unknown space.
+        - Each band has coverage: explored, partially_explored, or unknown.
+        - wall_contact true with wall_type "workspace_boundary" means a prior move
+          sensor footprint discovered a wall in that band.
+        - wall_contact false only means no wall has been discovered there yet.
+        - learned_wall_directions summarizes which current-pose movement directions
+          contain movement-discovered walls.
         - Do not assume an inner band is known just because an outer band is explored.
 
-        Walls and impossible actions:
-        {blocked_text}
+        Learned wall directions:
+        {wall_text}
+
+        Wall-aware choice:
+        - Before choosing, reason from relative_state.current_position, feedback,
+          search_memory wall_contact entries, and learned_wall_directions.
+        - If feedback.result shows the last move was rejected, clipped, blocked, or
+          made no progress because of a wall or boundary, treat the last move
+          direction as unsafe from the current pose.
+        - Do not choose another move that continues into that same wall direction.
+          Pick a valid move that stays within constraints.max_move_delta and moves
+          away from the wall, sideways along it, or toward a known target.
 
         Rules:
         - Use only available action types.
-        - Use only available scan directions.
-        - If the previous action was rejected, clipped, blocked, or made no progress, choose a different valid action.
+        - If the previous action was rejected, clipped, blocked, or made no
+          progress, choose a different valid action.
         - Keep move dx and dy within constraints.max_move_delta.
-        - Never output unavailable actions, unavailable scan directions, absolute coordinates, stage changes, or memory edits.
+        - Never output unavailable actions, absolute coordinates, stage changes,
+          or memory edits.
 
         Valid actions for this step:
         - Current valid action types: {json.dumps(action_types)}
-        - Current valid scan directions: {scan_direction_text}
         - Current valid action schemas:
         {action_schema_text}
 
@@ -87,8 +104,8 @@ def build_agent_prompt(observation: dict[str, object]) -> str:
 
         Output only JSON with exactly these top-level fields:
         {{
-          "thought": "brief reason for this action",
-          "action": {{"type": "hold"}}
+          "thought": "brief wall-aware reason",
+          "action": <one current valid action object>
         }}
 
         Current observation:
@@ -103,6 +120,9 @@ def _build_prompt_observation(observation: Mapping[str, object]) -> dict[str, ob
     relative_state = _get_dict(observation, "relative_state")
     available_actions = _get_dict(observation, "available_actions")
     constraints = _get_dict(observation, "constraints")
+    relative_state_summary: dict[str, object] = {
+        "current_position": _get_nested_dict(relative_state, "current_position"),
+    }
 
     prompt_observation: dict[str, object] = {
         "episode": {
@@ -111,16 +131,12 @@ def _build_prompt_observation(observation: Mapping[str, object]) -> dict[str, ob
             "step_budget_remaining": episode.get("step_budget_remaining"),
             "objective": episode.get("objective"),
         },
-        "relative_state": {
-            "current_position": _get_nested_dict(relative_state, "current_position"),
-        },
+        "relative_state": relative_state_summary,
         "available_actions": {
             "action_types": available_actions.get("action_types", []),
-            "scan_directions": available_actions.get("scan_directions", []),
         },
         "constraints": {
             "max_move_delta": constraints.get("max_move_delta"),
-            "scan_step": constraints.get("scan_step"),
             "sensor_radius": constraints.get("sensor_radius"),
             "grasp_radius": constraints.get("grasp_radius"),
             "drop_radius": constraints.get("drop_radius"),
@@ -130,9 +146,9 @@ def _build_prompt_observation(observation: Mapping[str, object]) -> dict[str, ob
     current_bearing_deg = relative_state.get("current_bearing_deg")
     current_radial_distance = relative_state.get("current_radial_distance")
     if current_bearing_deg is not None:
-        prompt_observation["relative_state"]["current_bearing_deg"] = current_bearing_deg
+        relative_state_summary["current_bearing_deg"] = current_bearing_deg
     if current_radial_distance is not None:
-        prompt_observation["relative_state"]["current_radial_distance"] = current_radial_distance
+        relative_state_summary["current_radial_distance"] = current_radial_distance
 
     known_entities = observation.get("known_entities")
     if isinstance(known_entities, dict):
@@ -142,10 +158,12 @@ def _build_prompt_observation(observation: Mapping[str, object]) -> dict[str, ob
     if isinstance(search_memory, dict):
         prompt_observation["search_memory"] = _build_search_memory_summary(search_memory)
 
-    blocked_directions = observation.get("blocked_directions")
-    if isinstance(blocked_directions, list):
-        prompt_observation["blocked_directions"] = [
-            item for item in blocked_directions if isinstance(item, str)
+    learned_wall_directions = observation.get("learned_wall_directions")
+    if isinstance(learned_wall_directions, list):
+        prompt_observation["learned_wall_directions"] = [
+            item
+            for item in learned_wall_directions
+            if isinstance(item, dict) and isinstance(item.get("direction"), str)
         ]
 
     transition_feedback = observation.get("transition_feedback")
@@ -286,7 +304,7 @@ def _build_action_schema_text(action_types: list[str]) -> str:
             lines.append(f"- {schema}")
 
     if not lines:
-        return '- {"type": "hold"}'
+        return "- No actions are currently available."
     return "\n        ".join(lines)
 
 
@@ -302,7 +320,7 @@ def _build_stage_guidance(
     if stage == "search":
         return (
             "Find the object. If the green zone is known first, remember it but keep "
-            "searching for the object. Prefer scan or move choices that help observe "
+            "searching for the object. Prefer moves that help observe "
             "unknown space while avoiding blocked directions."
         )
     if stage == "approach_object":
@@ -316,7 +334,7 @@ def _build_stage_guidance(
             return "If alignment is required and orient_gripper is available, orient first."
         if "close_gripper" in action_types:
             return "If pickup is allowed now, close the gripper."
-        return "No grasp action is available now. Hold."
+        return "No grasp action is available now."
     if stage == "transport":
         return (
             "If the green zone is unknown, continue searching while holding the object. "
@@ -326,9 +344,9 @@ def _build_stage_guidance(
     if stage == "release":
         if "open_gripper" in action_types:
             return "If release is allowed now, open the gripper."
-        return "No release action is available now. Hold."
+        return "No release action is available now."
     if stage in {"success", "failure"}:
-        return "Terminal stage. Hold."
+        return "Terminal stage. No further action is available."
 
     raise ValueError(f"Unsupported stage: {stage!r}")
 
@@ -360,16 +378,18 @@ def _get_string_list(data: Mapping[str, object], key: str) -> list[str]:
     return result
 
 
-def _get_optional_string_list(data: Mapping[str, object], key: str) -> list[str]:
+def _get_optional_wall_directions(
+    data: Mapping[str, object],
+    key: str,
+) -> list[dict[str, object]]:
     value = data.get(key)
     if value is None:
         return []
     if not isinstance(value, list):
         raise ValueError(f"Expected optional {key!r} to be a list when present.")
 
-    result: list[str] = []
+    result: list[dict[str, object]] = []
     for item in value:
-        if not isinstance(item, str):
-            raise ValueError(f"Expected every item in optional {key!r} to be a string.")
-        result.append(item)
+        if isinstance(item, dict) and isinstance(item.get("direction"), str):
+            result.append(dict(item))
     return result

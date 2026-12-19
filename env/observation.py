@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from config import CONFIG
 from env.kinematics import distance, get_grasp_alignment
-from env.memory import SCAN_DIRECTIONS, EntityEstimate, EpisodeMemory
+from env.memory import EntityEstimate, EpisodeMemory
 from env.validator import get_allowed_action_types_for_stage
 from env.world import Point2D, World
 
@@ -70,6 +70,7 @@ def build_observation(
         },
         "known_entities": relative_memory["known_entities"],
         "search_memory": relative_memory["search_memory"],
+        "learned_wall_directions": relative_memory["learned_wall_directions"],
         "task_readiness": task_readiness,
         "available_actions": available_actions,
         "recommended_actions": _build_recommended_actions(
@@ -79,7 +80,6 @@ def build_observation(
         ),
         "constraints": {
             "max_move_delta": CONFIG.max_move_delta,
-            "scan_step": CONFIG.scan_step,
             "sensor_radius": CONFIG.sensor_radius,
             "grasp_radius": CONFIG.grasp_radius,
             "drop_radius": CONFIG.drop_radius,
@@ -213,14 +213,10 @@ def _build_available_actions(
     task_readiness: dict[str, object],
 ) -> dict[str, object]:
     """Mask actions to what is useful and validator-consistent in the current state."""
-    scan_directions = list(SCAN_DIRECTIONS)
     action_types: list[str] = []
 
     for action_type in get_allowed_action_types_for_stage(world.state.stage):
-        if action_type == "scan":
-            if scan_directions:
-                action_types.append(action_type)
-        elif action_type == "open_gripper":
+        if action_type == "open_gripper":
             if (
                 not world.robot.state.gripper_open
                 or world.robot.state.holding_object
@@ -238,7 +234,6 @@ def _build_available_actions(
 
     return {
         "action_types": action_types,
-        "scan_directions": scan_directions if "scan" in action_types else [],
     }
 
 
@@ -412,6 +407,7 @@ def _build_empty_relative_memory_snapshot() -> dict[str, object]:
                 for index in range(CONFIG.polar_occupancy_angle_bins)
             ],
         },
+        "learned_wall_directions": [],
     }
 
 
