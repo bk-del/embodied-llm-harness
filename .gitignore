@@ -38,4 +38,13 @@ Thumbs.db
 # Project Files
 PROJECT_PLAN.md
 
+# Local traces
 tracking/
+# Local credentials, tool state and benchmark output
+.aws/
+.agents/
+.codex/
+.qodo/
+.env.*
+!.env.example
+experiments/runs/

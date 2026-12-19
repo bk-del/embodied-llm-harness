@@ -1,0 +1,24 @@
+{"step": 1, "request": {"type": "move", "dx": 0.08, "dy": 0.0}, "outcome": "clip"}
+{"step": 2, "request": {"type": "move", "dx": 0.0, "dy": 0.08}, "outcome": "accept"}
+{"step": 3, "request": {"type": "move", "dx": 0.06, "dy": 0.03}, "outcome": "clip"}
+{"step": 4, "request": {"type": "move", "dx": 0.0, "dy": 0.08}, "outcome": "accept"}
+{"step": 5, "request": {"type": "move", "dx": -0.04, "dy": 0.07}, "outcome": "accept"}
+{"step": 6, "request": {"type": "move", "dx": -0.05, "dy": 0.05}, "outcome": "accept"}
+{"step": 7, "request": {"type": "move", "dx": -0.05, "dy": 0.05}, "outcome": "accept"}
+{"step": 8, "request": {"type": "move", "dx": -0.06, "dy": -0.04}, "outcome": "accept"}
+{"step": 9, "request": {"type": "move", "dx": -0.05, "dy": -0.06}, "outcome": "accept"}
+{"step": 10, "request": {"type": "move", "dx": -0.05, "dy": -0.03}, "outcome": "accept"}
+{"step": 11, "request": {"type": "move", "dx": -0.08, "dy": -0.0128}, "outcome": "accept"}
+{"step": 12, "request": {"type": "orient_gripper"}, "outcome": "accept"}
+{"step": 13, "request": {"type": "close_gripper"}, "outcome": "accept"}
+{"step": 14, "request": {"type": "move", "dx": -0.06, "dy": -0.04}, "outcome": "accept"}
+{"step": 15, "request": {"type": "move", "dx": -0.08, "dy": 0.0}, "outcome": "accept"}
+{"step": 16, "request": {"type": "move", "dx": -0.08, "dy": 0.0}, "outcome": "accept"}
+{"step": 17, "request": {"type": "move", "dx": -0.08, "dy": 0.0}, "outcome": "accept"}
+{"step": 18, "request": {"type": "move", "dx": -0.08, "dy": -0.02}, "outcome": "accept"}
+{"step": 19, "request": {"type": "move", "dx": -0.04, "dy": 0.04}, "outcome": "accept"}
+{"step": 20, "request": {"type": "move", "dx": -0.06, "dy": -0.04}, "outcome": "accept"}
+{"step": 21, "request": {"type": "move", "dx": 0.08, "dy": 0.0}, "outcome": "accept"}
+{"step": 22, "request": {"type": "move", "dx": 0.0, "dy": -0.08}, "outcome": "accept"}
+{"step": 23, "request": {"type": "move", "dx": 0.0128, "dy": -0.08}, "outcome": "accept"}
+{"step": 24, "request": {"type": "open_gripper"}, "outcome": "accept"}
