@@ -3,10 +3,10 @@
 | Historical method | Actions to success | Rejected | Source |
 | --- | ---: | ---: | --- |
 | Assisted polar | 24 | 0 | Local terminal trace, two clips |
-| Adaptive-resolution map | 35 | 8 | Prior experiment notes supplied by the author |
+| Adaptive-resolution map | 35 | 8 | Prior experiment notes |
 | Experience graph | 41 | 6 | Same notes |
 
-The author reported two autonomous successes in 16 exploratory runs on a mix
+I recorded two autonomous successes in 16 exploratory runs on a mix
 of methods. Both successes shared one seed. These results establish no ranking
 across worlds. The current graph and grid have no measured success rate.
 
@@ -20,7 +20,7 @@ and 107 steps. The log includes interrupted runs.
 
 - `baseline/assisted-polar-v1` freezes the working controller before extraction.
 - `archive/experience-graph-first` points to the first graph implementation
-  at `11b2660`. Its relationship to the 41-step run is unknown.
+  from development. The exact revision used for the 41-step run is unknown.
 - The old evidence-grid worktree was missing and its index matched its base.
   No verified adaptive-grid snapshot was available.
 
