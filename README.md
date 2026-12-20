@@ -1,9 +1,55 @@
 # Embodied LLM harness
 
-Can a small language model explore an unfamiliar environment and choose its own
-numerical movements? This project tests that question with a fixed-base 2D arm.
-The arm must discover an object and a green zone, pick up the object and place
-it in the zone. Each episode starts with empty spatial memory.
+**Work in progress**
+
+I started this project for a past Humanoid intern challenge. The brief was
+open-ended. We could choose any problem we wanted to tackle with an LLM.
+The focus was on building the software harness that would guide the model
+through it.
+
+I chose to have an LLM control a simulated 2D robot arm. I wanted the arm to
+discover its surroundings as it moved, then use what it learned to find an
+object, pick it up and place it in a drop zone.
+
+I've kept working on it as a fun side project since the challenge. I've been
+trying different ways to show the model where it's been, what it's seen and
+which moves worked. The question I keep coming back to is **how much help
+can I give a smaller model while still leaving it in charge of where to move
+and how far?**
+
+## What the robot does
+
+The arm is fixed at its base. At the start of each run, the model has an empty
+map and knows the location of neither the object nor the green drop zone.
+
+As the gripper moves, a short-range sensor reveals nearby objects and workspace
+boundaries. The harness records those discoveries and the outcomes of previous
+moves. The model uses that information to decide where to explore next and how
+far to move the gripper horizontally and vertically (`dx` and `dy`). The map
+resets between runs.
+
+## What's still in progress
+
+The arm has completed the task in individual runs. I'm still testing how
+reliably smaller models can do it across different layouts.
+
+The default strategy suggests numerical moves toward discovered targets.
+The other three leave those numbers to the model and give it different ways
+to use memory. All four share scripted task stages, movement limits and
+automatic gripper alignment. The current experiments focus on navigation.
+
+## Navigation strategies
+
+| Strategy | Information available for navigation |
+| --- | --- |
+| `assisted_polar` (default) | A map of searched directions and distances, plus suggested moves toward known targets |
+| `experience_graph` | The last 30 moves between positions, including failed attempts |
+| `adaptive_grid` | Two maps showing the area around the gripper at different scales |
+| `tool_agent` | Up to two requests for a map, movement history or arithmetic before each action |
+
+The graph and grid are reconstructions of earlier experiments. See the
+[experiment history](docs/experiments.md) for past results and the
+[architecture notes](docs/architecture.md) for details on what the harness controls.
 
 ## Run locally
 
@@ -23,16 +69,6 @@ Omit `--headless` to watch the arm.
 ```sh
 uv run python main.py --mode agent --strategy experience_graph --seed 42 --headless
 ```
-
-| Strategy | Information available for navigation |
-| --- | --- |
-| `assisted_polar` (default) | Polar coverage and recommended numerical target moves |
-| `experience_graph` | Last 30 directed transitions with requests and outcomes |
-| `adaptive_grid` | Two local coverage maps at different resolutions |
-| `tool_agent` | Up to two optional graph, grid or arithmetic queries before an action |
-
-The graph and grid are reconstructions. See [historical evidence](docs/experiments.md)
-and [how assistance works](docs/architecture.md) before comparing results.
 
 ## Compare strategies
 
